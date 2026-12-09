@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expense Agent · Agentic Workspace</title>
+  <link rel="stylesheet" href="/receipt-ui/styles.css">
+  <script src="/receipt-ui/review.js" defer></script>
+  <script src="/receipt-ui/policy.js" defer></script>
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Agent sessions and pipeline">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">₹</span>
+          <div class="brand-text">
+            <strong>Expense Agent</strong>
+            <span>Bounded Claim AI</span>
+          </div>
+        </div>
+        <button type="button" class="icon-btn mobile-only" id="close-sidebar" aria-label="Close sidebar">✕</button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button type="button" class="new-thread-btn" id="new-claim">
+          <span aria-hidden="true">+</span> New claim session
+        </button>
+      </div>
+
+      <div class="sidebar-section sidebar-history">
+        <div class="sidebar-label">Recent Sessions</div>
+        <ul class="session-list" id="recent-sessions" aria-label="Recent claim sessions"></ul>
+      </div>
+
+      <div class="sidebar-footer">
+        <button type="button" class="ghost-btn" id="change-mode">Enter details manually</button>
+        <button type="button" class="ghost-btn" id="theme-toggle" aria-label="Toggle color theme">Dark mode</button>
+      </div>
+    </aside>
+
+    <main class="workspace-main">
+      <header class="thread-header">
+        <div class="thread-header-left">
+          <button type="button" class="icon-btn mobile-only" id="open-sidebar" aria-label="Open sidebar">☰</button>
+          <div class="thread-title-group">
+            <h1 class="thread-title" id="thread-title">New Expense Claim</h1>
+            <p id="draft-summary" class="draft-summary" hidden></p>
+          </div>
+        </div>
+        <div class="thread-header-right">
+          <span class="status-pill" id="agent-status-pill" data-state="idle">Ready</span>
+          <button type="button" class="ghost-btn" id="toggle-inspector" aria-expanded="true">Inspector</button>
+        </div>
+      </header>
+
+      <section id="conversation-panel" class="conversation-panel" aria-label="Claim agent workspace">
+        <div class="thread-scroll" id="thread-scroll">
+          <div class="empty-state" id="empty-state">
+            <div class="empty-badge">AI Claim Assistant · Grounded + Deterministic Policy</div>
+            <h2>What expense are we processing today?</h2>
+            <p>Attach a receipt (PDF, PNG, or JPEG) or drop it here, then describe your claim. I will extract line evidence, reconcile amounts, check policy &amp; duplicates via MCP, and prepare the claim for your approval.</p>
+            <div class="prompt-chips" id="starter-chips">
+              <button type="button" class="prompt-chip" data-prompt="Raise a travel expense for ₹1,850">
+                <span class="chip-title">Travel expense</span>
+                <span class="chip-sub">“Raise a travel expense for ₹1,850”</span>
+              </button>
+              <button type="button" class="prompt-chip" data-prompt="Claim local conveyance bill and check branch policy">
+                <span class="chip-title">Conveyance &amp; policy</span>
+                <span class="chip-sub">“Claim local conveyance bill and check branch policy”</span>
+              </button>
+              <button type="button" class="prompt-chip" data-prompt="Check this receipt total, vendor, and duplicate status">
+                <span class="chip-title">Verify &amp; audit bill</span>
+                <span class="chip-sub">“Check this receipt total, vendor, and duplicate status”</span>
+              </button>
+            </div>
+          </div>
+
+          <ol id="conversation" class="conversation" aria-label="Claim messages" aria-live="polite"></ol>
+        </div>
+
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+
+        <form id="conversation-form" class="composer-wrap">
+          <input id="conversation-file" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
+          <input type="file" id="replacement-file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
+          <div class="composer-card" id="composer-dropzone">
+            <div class="composer-attachments" id="composer-attachments" hidden>
+              <div class="attachment-chip">
+                <span class="attachment-icon" aria-hidden="true">📄</span>
+                <small id="attached-receipt" aria-live="polite"></small>
+                <button type="button" class="chip-clear" id="clear-attachment" aria-label="Remove attached file" title="Remove attached file">✕</button>
+              </div>
+            </div>
+            <label for="claim-message" class="sr-only">Your message</label>
+            <textarea id="claim-message" rows="2" maxlength="1500" required placeholder="Describe your expense (e.g., Raise a travel expense for ₹1,850) or drop a receipt…"></textarea>
+            <div class="composer-actions">
+              <button type="button" class="attach-btn" id="attach-receipt" aria-label="Attach receipt" title="Attach receipt">
+                <span aria-hidden="true">+</span>
+                <span class="attach-label">Attach receipt</span>
+              </button>
+              <span class="composer-hint">Enter to send · Shift+Enter for new line</span>
+              <button type="submit" id="send-message" class="send-btn">Start claim</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section id="manual-panel" class="manual-panel" hidden aria-label="Manual claim check">
+        <div class="manual-intro">
+          <h2>Manual receipt check</h2>
+          <p>Enter claim fields manually to run deterministic amount &amp; extraction validation without chat.</p>
+        </div>
+        <form id="receipt-form" class="upload">
+          <div class="form-field">
+            <label for="receipt">Receipt file</label>
+            <input id="receipt" name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required aria-describedby="formats">
+            <small id="formats">PDF, PNG, or JPEG · Up to 10 MiB</small>
+          </div>
+          <div class="form-field">
+            <label for="claimed-amount">Claimed amount (INR)</label>
+            <input id="claimed-amount" name="claimed_amount" type="number" inputmode="decimal" min="0.01" max="9999999999.99" step="0.01" placeholder="0.00" required>
+          </div>
+          <div class="form-field">
+            <label for="category">Expense category</label>
+            <select id="category" name="category" required>
+              <option value="">Choose a category</option>
+              <option>Travel</option>
+              <option>Meals</option>
+              <option>Accommodation</option>
+              <option>Office supplies</option>
+              <option>Other</option>
+            </select>
+          </div>
+          <div class="form-field description-field">
+            <label for="description">Description <small>(optional)</small></label>
+            <input id="description" name="description" type="text" maxlength="500" placeholder="What was the expense for?">
+          </div>
+          <div class="form-actions"><button type="submit" id="extract">Upload and check</button></div>
+        </form>
+      </section>
+    </main>
+
+    <aside class="inspector" id="inspector-panel" aria-label="Evidence and policy inspector">
+      <div class="inspector-header">
+        <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+          <button type="button" role="tab" class="tab-btn is-active" id="tab-extracted" aria-selected="true" aria-controls="panel-extracted">Extracted</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-receipt" aria-selected="false" aria-controls="panel-receipt">Receipt</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-checks" aria-selected="false" aria-controls="panel-checks">Checks &amp; MCP</button>
+        </div>
+      </div>
+
+      <div class="inspector-body">
+        <section id="panel-extracted" class="tab-panel" role="tabpanel" aria-labelledby="tab-extracted">
+          <div class="panel-subheader">
+            <h2>Extracted evidence</h2>
+            <span id="source" class="source" hidden></span>
+          </div>
+          <div id="results" class="results" hidden>
+            <div id="page-control" class="page-control" hidden>
+              <label for="page">Receipt page</label>
+              <select id="page"></select>
+            </div>
+            <dl id="fields" class="fields-list"></dl>
+          </div>
+          <p id="empty-results" class="empty-results">Attach a receipt and start a claim to inspect extracted fields with page &amp; text evidence.</p>
+        </section>
+
+        <section id="panel-receipt" class="tab-panel" role="tabpanel" aria-labelledby="tab-receipt" hidden>
+          <div class="panel-subheader">
+            <h2>Original receipt</h2>
+            <a id="open-preview" target="_blank" rel="noopener" hidden>Open original <span aria-hidden="true">↗</span></a>
+          </div>
+          <div id="preview" class="preview">
+            <p>Your receipt preview will appear here.</p>
+          </div>
+        </section>
+
+        <section id="panel-checks" class="tab-panel" role="tabpanel" aria-labelledby="tab-checks" hidden>
+          <div class="panel-subheader">
+            <h2>Policy &amp; MCP state</h2>
+            <span class="mono-badge" id="revision-badge" hidden>rev 1</span>
+          </div>
+          <div id="checks-inspector" class="checks-inspector">
+            <p class="empty-results">Amount reconciliation, duplicate lookup, and branch budget checks will appear here as the agent runs.</p>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+</body>
+</html>

@@ -1,0 +1,1023 @@
+const appShell = document.querySelector("#app-shell");
+const sidebar = document.querySelector("#sidebar");
+const openSidebarBtn = document.querySelector("#open-sidebar");
+const closeSidebarBtn = document.querySelector("#close-sidebar");
+const toggleInspectorBtn = document.querySelector("#toggle-inspector");
+const themeToggleBtn = document.querySelector("#theme-toggle");
+
+const form = document.querySelector("#receipt-form");
+const fileInput = document.querySelector("#receipt");
+const extractButton = document.querySelector("#extract");
+const status = document.querySelector("#status");
+const preview = document.querySelector("#preview");
+const openPreview = document.querySelector("#open-preview");
+const results = document.querySelector("#results");
+const emptyResults = document.querySelector("#empty-results");
+const sourceLabel = document.querySelector("#source");
+const pageControl = document.querySelector("#page-control");
+const pageSelect = document.querySelector("#page");
+const fieldList = document.querySelector("#fields");
+
+const conversationForm = document.querySelector("#conversation-form");
+const conversationPanel = document.querySelector("#conversation-panel");
+const manualPanel = document.querySelector("#manual-panel");
+const emptyState = document.querySelector("#empty-state");
+const threadScroll = document.querySelector("#thread-scroll");
+const threadTitle = document.querySelector("#thread-title");
+const agentStatusPill = document.querySelector("#agent-status-pill");
+const revisionBadge = document.querySelector("#revision-badge");
+const checksInspector = document.querySelector("#checks-inspector");
+const recentSessionsList = document.querySelector("#recent-sessions");
+
+const conversationFile = document.querySelector("#conversation-file");
+const attachedReceipt = document.querySelector("#attached-receipt");
+const composerAttachments = document.querySelector("#composer-attachments");
+const clearAttachmentBtn = document.querySelector("#clear-attachment");
+const composerDropzone = document.querySelector("#composer-dropzone");
+const messageInput = document.querySelector("#claim-message");
+const sendButton = document.querySelector("#send-message");
+const attachButton = document.querySelector("#attach-receipt");
+const replacementFile = document.querySelector("#replacement-file");
+const newClaimButton = document.querySelector("#new-claim");
+const conversation = document.querySelector("#conversation");
+const draftSummary = document.querySelector("#draft-summary");
+const modeButton = document.querySelector("#change-mode");
+
+const tabButtons = document.querySelectorAll(".inspector-tabs .tab-btn");
+const tabPanels = document.querySelectorAll(".inspector-body .tab-panel");
+
+const savedDraftKey = "expense-agent-draft";
+const historyStorageKey = "expense-agent-history";
+const themeStorageKey = "expense-agent-theme";
+const maxBytes = 10 * 1024 * 1024;
+
+const fields = [
+  ["total", "Receipt total"],
+  ["vendor", "Vendor"],
+  ["receipt_date", "Receipt date"],
+  ["reference_number", "Reference number"],
+  ["employee_name", "Employee name"],
+  ["payee_name", "Payee name"],
+  ["expense_description", "Expense description"],
+];
+const sourceLabels = {
+  embedded_text: "PDF text",
+  gemini: "Gemini",
+  groq: "Groq",
+  mixed: "PDF text + vision",
+  unreadable: "No readable fields",
+};
+
+const formatINR = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+const expenseFlowDebug = new URLSearchParams(location.search).get("debug") === "1";
+
+let receiptId = null;
+let previewUrl = null;
+let pages = [];
+let draft = null;
+let conversationReceiptId = null;
+let currentPolicyState = null;
+
+// Theme initialization
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeToggleBtn.textContent = theme === "dark" ? "Light mode" : "Dark mode";
+  localStorage.setItem(themeStorageKey, theme);
+}
+applyTheme(localStorage.getItem(themeStorageKey) === "dark" ? "dark" : "light");
+
+themeToggleBtn.addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+});
+
+// Sidebar & inspector drawers
+openSidebarBtn?.addEventListener("click", () => sidebar.classList.add("is-open"));
+closeSidebarBtn?.addEventListener("click", () => sidebar.classList.remove("is-open"));
+toggleInspectorBtn?.addEventListener("click", () => {
+  const collapsed = appShell.classList.toggle("inspector-collapsed");
+  toggleInspectorBtn.setAttribute("aria-expanded", String(!collapsed));
+});
+
+function selectInspectorTab(tabId) {
+  for (const btn of tabButtons) {
+    const active = btn.id === tabId;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  const targetPanelId = document.getElementById(tabId)?.getAttribute("aria-controls");
+  for (const panel of tabPanels) {
+    panel.hidden = panel.id !== targetPanelId;
+  }
+}
+for (const btn of tabButtons) {
+  btn.addEventListener("click", () => selectInspectorTab(btn.id));
+}
+
+function scrollThreadToBottom() {
+  if (threadScroll) threadScroll.scrollTop = threadScroll.scrollHeight;
+}
+
+function syncEmptyState() {
+  if (!emptyState) return;
+  emptyState.hidden = conversation.children.length > 0;
+}
+
+function setAgentStatus(label, state = "idle") {
+  if (!agentStatusPill) return;
+  agentStatusPill.textContent = label;
+  agentStatusPill.dataset.state = state;
+}
+
+function setStatus(message, state = "") {
+  status.textContent = message;
+  status.dataset.state = state;
+}
+
+let activePlanCard = null;
+
+function renderAgentPlan(steps, title = "Agent plan") {
+  if (!Array.isArray(steps) || !steps.length) return;
+  if (!activePlanCard || !activePlanCard.el.isConnected) {
+    const li = document.createElement("li");
+    li.className = "message message-assistant";
+    const card = document.createElement("div");
+    card.className = "agent-plan-card";
+    const header = document.createElement("div");
+    header.className = "agent-plan-header";
+    const titleEl = document.createElement("span");
+    const countEl = document.createElement("span");
+    countEl.className = "mono-badge";
+    header.append(titleEl, countEl);
+    const list = document.createElement("ol");
+    list.className = "agent-plan-list";
+    card.append(header, list);
+    li.append(card);
+    conversation.append(li);
+    activePlanCard = { el: li, titleEl, countEl, list };
+  }
+  activePlanCard.titleEl.textContent = title;
+  const doneCount = steps.filter((s) => s.status === "done").length;
+  activePlanCard.countEl.textContent = `${doneCount}/${steps.length} steps`;
+  activePlanCard.list.replaceChildren();
+  for (const step of steps) {
+    const row = document.createElement("li");
+    row.className = "agent-plan-step";
+    row.dataset.state = step.status || "pending";
+    const dot = document.createElement("span");
+    dot.className = "plan-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.textContent = step.label || step.title || "";
+    row.append(dot, label);
+    activePlanCard.list.append(row);
+  }
+  syncEmptyState();
+  scrollThreadToBottom();
+}
+
+function syncPipelineFromDraft(currentDraft, policyMeta = null) {
+  if (!currentDraft) {
+    activePlanCard = null;
+    return;
+  }
+  if (policyMeta?.planSteps) {
+    renderAgentPlan(policyMeta.planSteps, policyMeta.planTitle || "Dynamic agent plan");
+  }
+}
+
+// Recent sessions list (Claude/Codex thread sidebar)
+function readSessionHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(historyStorageKey) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveSessionHistory(currentDraft) {
+  if (!currentDraft?.id) return;
+  const titleParts = [
+    currentDraft.category || "Expense claim",
+    currentDraft.claimed_paise != null ? formatINR.format(currentDraft.claimed_paise / 100) : null,
+  ].filter(Boolean);
+  const entry = {
+    id: currentDraft.id,
+    title: titleParts.join(" · "),
+    status: currentDraft.status,
+    updatedAt: Date.now(),
+  };
+  const existing = readSessionHistory().filter((item) => item.id !== currentDraft.id);
+  existing.unshift(entry);
+  localStorage.setItem(historyStorageKey, JSON.stringify(existing.slice(0, 12)));
+  renderSessionHistory();
+}
+
+function renderSessionHistory() {
+  if (!recentSessionsList) return;
+  const items = readSessionHistory();
+  recentSessionsList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("li");
+    empty.className = "session-empty";
+    empty.textContent = "No recent sessions yet.";
+    recentSessionsList.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const li = document.createElement("li");
+    li.className = "session-item" + (draft?.id === item.id ? " is-active" : "");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const name = document.createElement("span");
+    name.textContent = item.title;
+    const meta = document.createElement("small");
+    meta.textContent = (item.status || "draft").replaceAll("_", " ");
+    btn.append(name, meta);
+    btn.addEventListener("click", () => {
+      sidebar.classList.remove("is-open");
+      if (!manualPanel.hidden) modeButton.click();
+      restoreDraft(item.id).catch((err) => setStatus(err.message, "error"));
+    });
+    li.append(btn);
+    recentSessionsList.append(li);
+  }
+}
+renderSessionHistory();
+
+// Collapsible Agent Trace UI (Codex / Claude style)
+let activeTrace = null;
+let traceOwnerDraftId = null;
+const traceGroups = [];
+
+function createTraceElement(title) {
+  const li = document.createElement("li");
+  li.className = "message message-assistant";
+  const details = document.createElement("details");
+  details.className = "agent-trace";
+  details.open = true;
+  details.dataset.status = "running";
+
+  const summary = document.createElement("summary");
+  const spinner = document.createElement("span");
+  spinner.className = "trace-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "trace-title";
+  titleSpan.textContent = title;
+  const metaSpan = document.createElement("span");
+  metaSpan.className = "trace-meta";
+  metaSpan.textContent = "running…";
+  const chevron = document.createElement("span");
+  chevron.className = "trace-chevron";
+  chevron.textContent = "▸";
+  summary.append(spinner, titleSpan, metaSpan, chevron);
+
+  const stepsList = document.createElement("ul");
+  stepsList.className = "trace-steps";
+  details.append(summary, stepsList);
+  li.append(details);
+
+  return {
+    el: li,
+    details,
+    titleSpan,
+    metaSpan,
+    stepsList,
+    startedAt: performance.now(),
+    stepCount: 0,
+  };
+}
+
+function beginTrace(title = "Agent reasoning & tools") {
+  if (activeTrace) endTrace("done");
+  const trace = createTraceElement(title);
+  activeTrace = trace;
+  traceGroups.push(trace);
+  conversation.append(trace.el);
+  syncEmptyState();
+  scrollThreadToBottom();
+  return trace;
+}
+
+function addTraceStep(label, toolTag = null) {
+  if (!activeTrace) beginTrace("Agent activity");
+  activeTrace.stepCount += 1;
+  const row = document.createElement("li");
+  row.className = "trace-step";
+  if (toolTag) {
+    const tag = document.createElement("span");
+    tag.className = "trace-tool-tag";
+    tag.textContent = toolTag;
+    row.append(tag);
+  }
+  const text = document.createElement("span");
+  text.textContent = label;
+  row.append(text);
+  activeTrace.stepsList.append(row);
+  activeTrace.metaSpan.textContent = `${activeTrace.stepCount} step${activeTrace.stepCount === 1 ? "" : "s"}`;
+  scrollThreadToBottom();
+}
+
+function endTrace(statusValue = "done", finalTitle = null) {
+  if (!activeTrace) return;
+  const elapsed = ((performance.now() - activeTrace.startedAt) / 1000).toFixed(1);
+  activeTrace.details.dataset.status = statusValue;
+  if (finalTitle) activeTrace.titleSpan.textContent = finalTitle;
+  activeTrace.metaSpan.textContent = `${activeTrace.stepCount} step${activeTrace.stepCount === 1 ? "" : "s"} · ${elapsed}s`;
+  if (statusValue === "done") activeTrace.details.open = false;
+  activeTrace = null;
+}
+
+function renderCheckCard(title, badgeText, badgeKind, bodyText) {
+  const item = document.createElement("li");
+  item.className = "message message-assistant";
+  const card = document.createElement("div");
+  card.className = "agent-card";
+  const header = document.createElement("div");
+  header.className = "agent-card-header";
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  const badge = document.createElement("span");
+  badge.className = `badge ${badgeKind}`;
+  badge.textContent = badgeText;
+  header.append(strong, badge);
+  const body = document.createElement("p");
+  body.textContent = bodyText;
+  card.append(header, body);
+  item.append(card);
+  conversation.append(item);
+  syncEmptyState();
+  scrollThreadToBottom();
+  return item;
+}
+
+function updateInspectorChecks(currentDraft, policyData = null) {
+  if (policyData !== undefined && policyData !== null) currentPolicyState = policyData;
+  if (!checksInspector) return;
+  checksInspector.replaceChildren();
+
+  if (!currentDraft && !currentPolicyState) {
+    const empty = document.createElement("p");
+    empty.className = "empty-results";
+    empty.textContent = "Amount reconciliation, duplicate lookup, and branch budget checks will appear here as the agent runs.";
+    checksInspector.append(empty);
+    return;
+  }
+
+  const addRow = (title, badgeLabel, kind, text, kv = "") => {
+    const row = document.createElement("div");
+    row.className = "check-row";
+    const top = document.createElement("div");
+    top.className = "check-row-top";
+    const heading = document.createElement("span");
+    heading.textContent = title;
+    const badge = document.createElement("span");
+    badge.className = `badge ${kind}`;
+    badge.textContent = badgeLabel;
+    top.append(heading, badge);
+    const p = document.createElement("p");
+    p.textContent = text;
+    row.append(top, p);
+    if (kv) {
+      const meta = document.createElement("div");
+      meta.className = "check-kv";
+      meta.textContent = kv;
+      row.append(meta);
+    }
+    checksInspector.append(row);
+  };
+
+  if (currentDraft?.amount_check) {
+    const amt = currentDraft.amount_check;
+    const kind = amt.status === "matches" ? "ok" : amt.status === "mismatch" ? "err" : "warn";
+    const receiptAmt = amt.receipt_paise != null ? formatINR.format(amt.receipt_paise / 100) : "Unclear";
+    addRow(
+      "Amount check",
+      amt.status.replaceAll("_", " "),
+      kind,
+      amt.message,
+      `Claimed: ${formatINR.format(amt.claimed_paise / 100)} · Receipt: ${receiptAmt}`,
+    );
+  }
+
+  if (currentPolicyState?.inputs) {
+    const inp = currentPolicyState.inputs;
+    addRow(
+      "Resolved policy inputs",
+      "catalog",
+      "",
+      "Inputs bound to MCP catalog before policy evaluation.",
+      `expense_id=${inp.expense_id ?? "—"} · branch_id=${inp.branch_id ?? "—"} · date=${inp.receipt_date ?? "—"}`,
+    );
+  }
+
+  const res = currentPolicyState?.result;
+  if (res) {
+    addRow(
+      "Vendor & policy rule",
+      res.status.replaceAll("_", " "),
+      res.status === "passed" ? "ok" : res.status === "needs_correction" ? "warn" : "",
+      res.message,
+      res.expense_name ? `${res.expense_group || ""} · ${res.expense_name}` : "",
+    );
+    if (res.duplicate) {
+      const dupKind = res.duplicate.status === "clear" ? "ok" : res.duplicate.status === "exact_match" ? "err" : "warn";
+      addRow("Duplicate check (MCP)", res.duplicate.status.replaceAll("_", " "), dupKind, res.duplicate.message);
+    }
+    if (res.budget) {
+      const budKind = res.budget.status === "within_budget" ? "ok" : "warn";
+      addRow("Branch budget (MCP)", res.budget.status.replaceAll("_", " "), budKind, res.budget.message);
+    }
+  }
+}
+
+window.agentUI = {
+  beginTrace,
+  addTraceStep,
+  endTrace,
+  renderCheckCard,
+  updateInspectorChecks,
+  syncPipelineFromDraft,
+  renderAgentPlan,
+  setAgentStatus,
+  selectInspectorTab,
+  scrollThreadToBottom,
+  autoResizeTextarea,
+  replaySessionTraces() {
+    for (const trace of traceGroups) {
+      if (!trace.el.isConnected) conversation.append(trace.el);
+    }
+    syncEmptyState();
+    scrollThreadToBottom();
+  },
+};
+
+function showPage(index) {
+  const page = pages[index];
+  sourceLabel.textContent = sourceLabels[page.source];
+  sourceLabel.hidden = false;
+  fieldList.replaceChildren();
+
+  const entries = fields.filter(([key]) => page[key]).map(([key, label]) => [label, page[key]]);
+  for (const field of page.additional_fields ?? []) entries.push([field.label, field]);
+  for (const [label, field] of entries) {
+    const row = document.createElement("div");
+    row.className = "field";
+    const title = document.createElement("dt");
+    title.textContent = label;
+    const value = document.createElement("dd");
+    value.textContent = field?.value ?? field?.total_as_written ?? "Not found";
+    if (field) {
+      const evidence = document.createElement("small");
+      evidence.textContent = `Page ${page.page_number} · "${field.evidence}"`;
+      value.append(evidence);
+    } else {
+      value.className = "missing";
+    }
+    row.append(title, value);
+    fieldList.append(row);
+  }
+}
+
+async function showPreview(file, input = fileInput) {
+  const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (input && input.files && input.files.length && input.files[0] !== file) return;
+  const isPdf = String.fromCharCode(...header.slice(0, 5)) === "%PDF-";
+  const type = isPdf ? "application/pdf" : header[0] === 255 ? "image/jpeg" : "image/png";
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = URL.createObjectURL(new Blob([file], { type }));
+  const documentPreview = document.createElement(isPdf ? "iframe" : "img");
+  if (isPdf) documentPreview.title = "Uploaded receipt PDF";
+  else documentPreview.alt = "Uploaded receipt image";
+  documentPreview.src = previewUrl;
+  preview.replaceChildren(documentPreview);
+  openPreview.href = previewUrl;
+  openPreview.hidden = false;
+}
+
+async function post(url, body, headers) {
+  const response = await fetch(url, { method: "POST", body, headers });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = payload?.detail;
+    const fallback = response.status >= 500
+      ? "The server couldn't finish this step. Reopen the draft to check what was saved before trying again."
+      : "The request couldn't be processed. Check your reply and try again.";
+    const error = new Error(typeof detail === "string" ? detail : fallback);
+    error.status = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+fileInput.addEventListener("change", () => {
+  receiptId = null;
+  pages = [];
+  results.hidden = true;
+  emptyResults.hidden = false;
+  sourceLabel.hidden = true;
+  openPreview.hidden = true;
+  openPreview.removeAttribute("href");
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  const placeholder = document.createElement("p");
+  placeholder.textContent = "Your receipt preview will appear here.";
+  preview.replaceChildren(placeholder);
+  setStatus("");
+  extractButton.textContent = "Upload and check";
+  const file = fileInput.files[0];
+  if (file && file.size <= maxBytes) {
+    showPreview(file, fileInput).catch(() => {
+      placeholder.textContent = "Preview unavailable. You can still try extraction.";
+    });
+  }
+});
+
+pageSelect.addEventListener("change", () => showPage(Number(pageSelect.value)));
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = fileInput.files[0];
+  if (!file) return;
+  if (file.size === 0 || file.size > maxBytes) {
+    setStatus(file.size === 0 ? "The receipt file is empty." : "Choose a file of 10 MiB or less.", "error");
+    return;
+  }
+
+  const formValues = new FormData(form);
+  const claim = {
+    claimed_amount: formValues.get("claimed_amount"),
+    category: formValues.get("category"),
+    description: formValues.get("description"),
+  };
+  const inputs = form.querySelectorAll("input, select");
+  for (const input of inputs) input.disabled = true;
+  results.hidden = true;
+  sourceLabel.hidden = true;
+  emptyResults.hidden = false;
+  extractButton.disabled = true;
+  setAgentStatus("Checking…", "working");
+  try {
+    if (!receiptId) {
+      setStatus("Uploading receipt…");
+      const data = new FormData();
+      data.append("file", file);
+      receiptId = (await post("/receipts", data)).receipt_id;
+    }
+    setStatus("Reading receipt…");
+    const review = await post(
+      `/receipts/${encodeURIComponent(receiptId)}/review`,
+      JSON.stringify(claim),
+      { "Content-Type": "application/json" }
+    );
+    pages = review.pages;
+    pageSelect.replaceChildren(...pages.map(
+      (page, index) => new Option(`Page ${page.page_number}`, index)
+    ));
+    pageControl.hidden = pages.length < 2;
+    const firstReadable = pages.findIndex((page) => page.source !== "unreadable");
+    if (pages.length) {
+      pageSelect.selectedIndex = Math.max(0, firstReadable);
+      showPage(pageSelect.selectedIndex);
+      results.hidden = false;
+      emptyResults.hidden = true;
+      selectInspectorTab("tab-extracted");
+    }
+    const check = review.amount_check;
+    updateInspectorChecks({ amount_check: check }, null);
+    if (check.status === "mismatch") {
+      const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+      setStatus(
+        `You claimed ${inr.format(check.claimed_paise / 100)}. The receipt shows ${inr.format(check.receipt_paise / 100)}. Check the claimed amount against the original.`,
+        "mismatch"
+      );
+      setAgentStatus("Mismatch", "attention");
+    } else {
+      setStatus(check.message, check.status === "matches" ? "match" : "review");
+      setAgentStatus(check.status === "matches" ? "Matched" : "Needs review", check.status === "matches" ? "ready" : "attention");
+    }
+  } catch (error) {
+    setStatus(error instanceof TypeError ? "Could not reach the server. Try again." : error.message, "error");
+    setAgentStatus("Error", "error");
+  } finally {
+    for (const input of inputs) input.disabled = false;
+    extractButton.disabled = false;
+    extractButton.textContent = receiptId ? "Check again" : "Upload and check";
+  }
+});
+
+function chatLine(role, content) {
+  const item = document.createElement("li");
+  item.className = "message message-" + role;
+  const header = document.createElement("div");
+  header.className = "message-role";
+  if (role === "assistant") {
+    const avatar = document.createElement("span");
+    avatar.className = "role-avatar";
+    avatar.textContent = "₹";
+    avatar.setAttribute("aria-hidden", "true");
+    header.append(avatar);
+  }
+  const speaker = document.createElement("span");
+  speaker.textContent = role === "employee" ? "You" : "Expense Agent";
+  header.append(speaker);
+  const body = document.createElement("p");
+  body.textContent = content;
+  item.append(header, body);
+  conversation.append(item);
+  syncEmptyState();
+  scrollThreadToBottom();
+  return item;
+}
+
+function addActivity(message) {
+  const tag = message.toLowerCase().includes("receipt")
+    ? "vision.extract"
+    : message.toLowerCase().includes("interpreting")
+      ? "llm.parse_intent"
+      : message.toLowerCase().includes("policy")
+        ? "mcp.policy"
+        : "workflow";
+  if (!activeTrace) beginTrace("Agent workflow execution");
+  addTraceStep(message, tag);
+  return activeTrace.el;
+}
+
+async function streamClaim(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(typeof payload?.detail === "string" ? payload.detail : `Request failed (HTTP ${response.status}).`);
+  }
+  if (!response.body) throw new Error("The claim progress stream is unavailable.");
+
+  beginTrace("Processing claim & receipt");
+  let pending = "";
+  try {
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+      pending += chunk;
+      const lines = pending.split("\n");
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.type === "progress") addActivity(event.message);
+        if (event.type === "plan") renderAgentPlan(event.steps, event.title || "Dynamic agent plan");
+        if (event.type === "thought") addTraceStep(event.message, "agent.plan");
+        if (event.type === "tool_call") addTraceStep(event.message || `Calling ${event.tool}`, event.tool || "mcp.tool");
+        if (event.type === "tool_result") addTraceStep(event.message || `${event.tool} completed`, event.tool ? `${event.tool}:done` : "mcp.result");
+        if (event.type === "reflection") addTraceStep(event.message, "ocr.reflect");
+        if (event.type === "result") {
+          addTraceStep("Draft saved and validated", "db.checkpoint");
+          endTrace("done", "Completed receipt & draft check");
+          return event.draft;
+        }
+        if (event.type === "error") {
+          addTraceStep(event.message, "error");
+          endTrace("error", "Step failed");
+          const error = new Error(event.message);
+          error.status = event.status;
+          throw error;
+        }
+      }
+    }
+    throw new Error("The connection ended before the draft result arrived. Try again.");
+  } catch (err) {
+    if (activeTrace) endTrace("error", "Stream interrupted");
+    throw err;
+  }
+}
+
+function setAttachmentChip(label) {
+  if (!label) {
+    attachedReceipt.textContent = "";
+    composerAttachments.hidden = true;
+    return;
+  }
+  attachedReceipt.textContent = label;
+  composerAttachments.hidden = false;
+  clearAttachmentBtn.hidden = Boolean(draft);
+}
+
+function showDraft(updatedDraft) {
+  if (traceOwnerDraftId && traceOwnerDraftId !== updatedDraft.id) {
+    traceGroups.length = 0;
+  }
+  traceOwnerDraftId = updatedDraft.id;
+  draft = updatedDraft;
+  currentPolicyState = null;
+
+  conversationReceiptId = draft.receipt_id;
+  sessionStorage.setItem(savedDraftKey, draft.id);
+  attachButton.title = "Replace receipt";
+  attachButton.setAttribute("aria-label", attachButton.title);
+  attachButton.querySelector(".attach-label").textContent = "Replace receipt";
+  setAttachmentChip("Receipt attached");
+  sendButton.textContent = "Send reply";
+  messageInput.value = "";
+  autoResizeTextarea();
+  messageInput.placeholder = "Reply to the agent or correct an amount…";
+
+  const titleLabel = [
+    draft.category || "Expense Claim",
+    draft.claimed_paise === null ? null : formatINR.format(draft.claimed_paise / 100),
+  ].filter(Boolean).join(" · ");
+  threadTitle.textContent = titleLabel;
+  draftSummary.textContent = `Draft ${draft.id.slice(0, 8)} · rev ${draft.revision}`;
+  draftSummary.hidden = false;
+  revisionBadge.textContent = `rev ${draft.revision}`;
+  revisionBadge.hidden = false;
+
+  const statusMap = {
+    awaiting_details: ["Needs details", "attention"],
+    needs_correction: ["Needs fix", "attention"],
+    needs_review: ["Needs review", "attention"],
+    ready_for_policy: ["Ready for policy", "ready"],
+  };
+  const [statusLabel, pillState] = statusMap[draft.status] || ["Draft", "idle"];
+  setAgentStatus(statusLabel, pillState);
+  syncPipelineFromDraft(draft);
+  saveSessionHistory(draft);
+
+  conversation.replaceChildren();
+  for (const message of draft.messages) chatLine(message.role, message.content);
+  syncEmptyState();
+  updateInspectorChecks(draft, null);
+  document.dispatchEvent(new CustomEvent("expense:draft", { detail: draft }));
+
+  pages = draft.pages;
+  pageSelect.replaceChildren(...pages.map((page, index) => new Option(`Page ${page.page_number}`, index)));
+  pageControl.hidden = pages.length < 2;
+  results.hidden = !pages.length;
+  emptyResults.hidden = Boolean(pages.length);
+  sourceLabel.hidden = !pages.length;
+  if (pages.length) {
+    pageSelect.selectedIndex = Math.max(0, pages.findIndex((page) => page.source !== "unreadable"));
+    showPage(pageSelect.selectedIndex);
+    selectInspectorTab("tab-extracted");
+  }
+  if (!previewUrl) {
+    const savedReceipt = "/claims/drafts/" + encodeURIComponent(draft.id) + "/receipt?revision=" + draft.revision;
+    openPreview.href = savedReceipt;
+    openPreview.hidden = false;
+    preview.textContent = "Open the saved receipt link above to inspect the original file.";
+  }
+}
+
+function resetPreview() {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  openPreview.hidden = true;
+  openPreview.removeAttribute("href");
+  const placeholder = document.createElement("p");
+  placeholder.textContent = "Your receipt preview will appear here.";
+  preview.replaceChildren(placeholder);
+}
+
+function startAnotherDraft() {
+  draft = null;
+  currentPolicyState = null;
+  activeTrace = null;
+  traceOwnerDraftId = null;
+  traceGroups.length = 0;
+  document.dispatchEvent(new CustomEvent("expense:draft", { detail: null }));
+  conversationReceiptId = null;
+  sessionStorage.removeItem(savedDraftKey);
+  conversationForm.reset();
+  autoResizeTextarea();
+  attachButton.title = "Attach receipt";
+  attachButton.setAttribute("aria-label", attachButton.title);
+  attachButton.querySelector(".attach-label").textContent = "Attach receipt";
+  setAttachmentChip("");
+  sendButton.textContent = "Start claim";
+  messageInput.placeholder = "Describe your expense (e.g., Raise a travel expense for ₹1,850) or drop a receipt…";
+  threadTitle.textContent = "New Expense Claim";
+  draftSummary.hidden = true;
+  revisionBadge.hidden = true;
+  setAgentStatus("Ready", "idle");
+  syncPipelineFromDraft(null);
+  renderSessionHistory();
+  conversation.replaceChildren();
+  syncEmptyState();
+  updateInspectorChecks(null, null);
+  results.hidden = true;
+  emptyResults.hidden = false;
+  sourceLabel.hidden = true;
+  resetPreview();
+  setStatus("");
+}
+
+modeButton.addEventListener("click", () => {
+  const manual = manualPanel.hidden;
+  manualPanel.hidden = !manual;
+  conversationPanel.hidden = manual;
+  modeButton.textContent = manual ? "Switch to Agent Workspace" : "Enter details manually";
+  threadTitle.textContent = manual ? "Manual Receipt Verification" : (draft ? threadTitle.textContent : "New Expense Claim");
+  results.hidden = true;
+  emptyResults.hidden = false;
+  sourceLabel.hidden = true;
+  resetPreview();
+  setStatus("");
+  if (!manual && draft) showDraft(draft);
+});
+
+function attachSelectedFile(selected) {
+  if (!selected) return;
+  conversationReceiptId = null;
+  resetPreview();
+  setAttachmentChip(selected.name);
+  if (selected.size <= maxBytes) {
+    showPreview(selected, null).then(() => selectInspectorTab("tab-receipt")).catch(() => {
+      preview.textContent = "Preview unavailable.";
+    });
+  }
+}
+
+conversationFile.addEventListener("change", () => {
+  attachSelectedFile(conversationFile.files[0]);
+});
+clearAttachmentBtn?.addEventListener("click", () => {
+  if (draft) return;
+  conversationFile.value = "";
+  conversationReceiptId = null;
+  setAttachmentChip("");
+  resetPreview();
+});
+newClaimButton.addEventListener("click", () => {
+  sidebar.classList.remove("is-open");
+  if (!manualPanel.hidden) modeButton.click();
+  startAnotherDraft();
+});
+
+async function restoreDraft(id) {
+  setAgentStatus("Loading…", "working");
+  const response = await fetch(`/claims/drafts/${encodeURIComponent(id)}`);
+  if (response.ok) {
+    showDraft(await response.json());
+  } else if (response.status === 404) {
+    sessionStorage.removeItem(savedDraftKey);
+    setAgentStatus("Ready", "idle");
+    setStatus("This draft could not be found. Start a new claim.", "error");
+  } else {
+    setAgentStatus("Error", "error");
+    throw new Error("Could not load the saved draft. Refresh to retry.");
+  }
+}
+
+// Starter prompt chips
+document.querySelectorAll("#starter-chips .prompt-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    messageInput.value = chip.dataset.prompt || "";
+    autoResizeTextarea();
+    messageInput.focus();
+  });
+});
+
+// Auto-resize textarea & Enter-to-send
+function autoResizeTextarea() {
+  messageInput.style.height = "auto";
+  messageInput.style.height = Math.min(messageInput.scrollHeight, 180) + "px";
+}
+messageInput.addEventListener("input", autoResizeTextarea);
+messageInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    conversationForm.requestSubmit();
+  }
+});
+
+// Drag & drop receipt onto composer
+if (composerDropzone) {
+  ["dragenter", "dragover"].forEach((evt) => {
+    composerDropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      composerDropzone.classList.add("is-dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((evt) => {
+    composerDropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      composerDropzone.classList.remove("is-dragover");
+    });
+  });
+  composerDropzone.addEventListener("drop", async (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (draft) {
+      await handleReplacementUpload(file);
+    } else {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      conversationFile.files = dt.files;
+      attachSelectedFile(file);
+    }
+  });
+}
+
+conversationForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = messageInput.value.trim();
+  if (expenseFlowDebug) debugger; // Inspect the employee message.
+  if (!message) {
+    setStatus("Enter a message about your claim.", "error");
+    return;
+  }
+  sendButton.disabled = conversationFile.disabled = messageInput.disabled = true;
+  modeButton.disabled = newClaimButton.disabled = attachButton.disabled = true;
+  setAgentStatus("Thinking…", "working");
+  try {
+    if (await handlePolicyReply(message)) return;
+    chatLine("employee", message);
+    let url = "/claims/drafts/stream";
+    let body;
+    if (draft) {
+      url = `/claims/drafts/${encodeURIComponent(draft.id)}/messages/stream`;
+      body = { revision: draft.revision, message };
+    } else {
+      if (!conversationReceiptId) {
+        const selected = conversationFile.files[0];
+        if (!selected || selected.size === 0 || selected.size > maxBytes) {
+          setStatus("Attach a receipt file (PDF, PNG, or JPEG up to 10 MiB) before starting.", "error");
+          setAgentStatus("Needs receipt", "attention");
+          return;
+        }
+        beginTrace("Uploading & reading receipt");
+        addTraceStep(`Uploading ${selected.name}`, "upload.receipt");
+        const data = new FormData();
+        data.append("file", selected);
+        conversationReceiptId = (await post("/receipts", data)).receipt_id;
+        endTrace("done", "Receipt uploaded");
+        if (expenseFlowDebug) debugger; // Inspect the returned receipt ID.
+      }
+      body = { receipt_id: conversationReceiptId, message };
+    }
+
+    setStatus("");
+    if (expenseFlowDebug) debugger; // Inspect the draft URL and request body.
+    const saved = await streamClaim(url, body);
+    if (expenseFlowDebug) debugger; // Inspect the saved draft and its status.
+    showDraft(saved);
+    setStatus("");
+  } catch (error) {
+    if (error.status === 409 && draft) {
+      try {
+        await restoreDraft(draft.id);
+        messageInput.value = message;
+        autoResizeTextarea();
+        setStatus("The draft changed. Review the latest reply before submitting again.", "review");
+      } catch (refreshError) {
+        setStatus(refreshError.message, "error");
+      }
+    } else {
+      setStatus(error instanceof TypeError ? "Could not reach the server. Try again." : error.message, "error");
+      setAgentStatus("Error", "error");
+    }
+  } finally {
+    sendButton.disabled = conversationFile.disabled = messageInput.disabled = false;
+    modeButton.disabled = newClaimButton.disabled = attachButton.disabled = false;
+  }
+});
+
+const savedDraftId = sessionStorage.getItem(savedDraftKey);
+if (savedDraftId) {
+  sendButton.disabled = modeButton.disabled = true;
+  restoreDraft(savedDraftId)
+    .catch((error) => setStatus(error.message, "error"))
+    .finally(() => { sendButton.disabled = modeButton.disabled = false; });
+}
+
+async function handleReplacementUpload(selected) {
+  if (!selected || !draft) return;
+  const current = draft;
+  const data = new FormData();
+  data.append("file", selected);
+  data.append("revision", current.revision);
+  attachButton.disabled = sendButton.disabled = newClaimButton.disabled = modeButton.disabled = true;
+  setAgentStatus("Replacing…", "working");
+  beginTrace("Replacing receipt & re-extracting");
+  addTraceStep(`Uploading replacement: ${selected.name}`, "receipt.replace");
+  try {
+    const updated = await post("/claims/drafts/" + encodeURIComponent(current.id) + "/receipt", data);
+    endTrace("done", "Receipt replaced");
+    resetPreview();
+    showDraft(updated);
+    setStatus("");
+  } catch (error) {
+    endTrace("error", "Replacement failed");
+    chatLine("assistant", error.message);
+    setAgentStatus("Error", "error");
+  } finally {
+    attachButton.disabled = sendButton.disabled = newClaimButton.disabled = modeButton.disabled = false;
+  }
+}
+
+attachButton.addEventListener("click", () => (draft ? replacementFile : conversationFile).click());
+replacementFile.addEventListener("change", async () => {
+  const selected = replacementFile.files[0];
+  replacementFile.value = "";
+  await handleReplacementUpload(selected);
+});
