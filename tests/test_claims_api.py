@@ -104,19 +104,35 @@ class ClaimsApiTests(unittest.TestCase):
     @patch("apps.api.services.claim_service.claims_repo.create_claim_atomic", return_value=(103, "EXP-2026-12-000103"))
     @patch("apps.api.services.claim_service.policy_repo.evaluate_budget_and_approver", return_value=(False, "finance_l1"))
     @patch("apps.api.services.claim_service.claims_repo.find_duplicate_claim", return_value=None)
-    def test_create_claim_missing_required_doc_marks_needs_fix(self, _dup, _policy, _create) -> None:
+    def test_create_claim_bill_only_saves_as_draft(self, _dup, _policy, _create) -> None:
         payload = _sample_payload(
             attachments={
                 "bucket": "expense-receipts-dev",
                 "path": "claims/2026/12",
-                "voucher": "voucher.pdf",
+                "bill": "bill.pdf",
+            }
+        )
+        resp = self.client.post("/claims", json=payload)
+        self.assertEqual(resp.status_code, 201)
+        body = resp.json()
+        self.assertEqual(body["status"], "draft")
+        self.assertEqual(body["findings"], [])
+
+    @patch("apps.api.services.claim_service.claims_repo.create_claim_atomic", return_value=(104, "EXP-2026-12-000104"))
+    @patch("apps.api.services.claim_service.policy_repo.evaluate_budget_and_approver", return_value=(False, "finance_l1"))
+    @patch("apps.api.services.claim_service.claims_repo.find_duplicate_claim", return_value=None)
+    def test_create_claim_without_any_attachment_marks_needs_fix(self, _dup, _policy, _create) -> None:
+        payload = _sample_payload(
+            attachments={
+                "bucket": "expense-receipts-dev",
+                "path": "claims/2026/12",
             }
         )
         resp = self.client.post("/claims", json=payload)
         self.assertEqual(resp.status_code, 201)
         body = resp.json()
         self.assertEqual(body["status"], "needs_fix")
-        self.assertEqual(len(body["findings"]), 2)
+        self.assertEqual(len(body["findings"]), 1)
 
     @patch("apps.api.services.claim_service.claims_repo.find_duplicate_claim", return_value=88)
     def test_create_claim_duplicate_returns_409(self, _dup) -> None:

@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 import subprocess
 
 from dotenv import dotenv_values
@@ -24,12 +24,26 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 Result = TypeVar("Result", bound=BaseModel)
 
 
-def groq_config() -> tuple[str | None, str]:
+def groq_config(purpose: Literal["text", "vision"] = "text") -> tuple[str | None, str]:
     settings = dotenv_values(ENV_FILE, encoding="utf-8-sig")
-    return (
-        os.getenv("GROQ_API_KEY") or settings.get("GROQ_API_KEY"),
-        os.getenv("GROQ_MODEL") or settings.get("GROQ_MODEL") or DEFAULT_MODEL,
-    )
+    api_key = os.getenv("GROQ_API_KEY") or settings.get("GROQ_API_KEY")
+    if purpose == "vision":
+        model = (
+            os.getenv("GROQ_VISION_MODEL")
+            or settings.get("GROQ_VISION_MODEL")
+            or os.getenv("GROQ_MODEL")
+            or settings.get("GROQ_MODEL")
+            or DEFAULT_MODEL
+        )
+    else:
+        model = (
+            os.getenv("GROQ_TEXT_MODEL")
+            or settings.get("GROQ_TEXT_MODEL")
+            or os.getenv("GROQ_MODEL")
+            or settings.get("GROQ_MODEL")
+            or DEFAULT_MODEL
+        )
+    return api_key, model
 
 
 def _image_url(receipt: bytes, media_type: ReceiptMediaType) -> str:

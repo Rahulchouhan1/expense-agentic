@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 try:
-    from apps.worker.mcp_client import ExpenseMCPClient
+    from apps.worker.mcp_client import ExpenseMCPClient, SharedMCPPool
 
     HAS_MCP_CLIENT = True
 except ImportError:
@@ -87,3 +87,35 @@ class MCPClientTests(unittest.TestCase):
         res = asyncio.run(run())
         self.assertFalse(res.ok)
         self.assertIn("timed out", res.error or "")
+
+    def test_shared_mcp_pool_works_across_multiple_tasks(self) -> None:
+        entered_tasks = []
+        exited_tasks = []
+
+        class _TaskTrackedClient(ExpenseMCPClient):
+            async def __aenter__(self):
+                entered_tasks.append(asyncio.current_task())
+                self._session = _FakeSession(
+                    tools=[SimpleNamespace(name="get_expense_policy_options", description="", inputSchema={})],
+                    call_result=SimpleNamespace(isError=False, structuredContent={"ok": True}, content=[]),
+                )
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                exited_tasks.append(asyncio.current_task())
+                self._session = None
+
+        pool = SharedMCPPool(client_factory=_TaskTrackedClient)
+
+        async def run():
+            t1 = asyncio.create_task(pool.call_tool("get_expense_policy_options", {}))
+            t2 = asyncio.create_task(pool.call_tool("get_expense_policy_options", {}))
+            r1, r2 = await asyncio.gather(t1, t2)
+            await pool.close()
+            return r1, r2
+
+        r1, r2 = asyncio.run(run())
+        self.assertTrue(r1.ok)
+        self.assertTrue(r2.ok)
+        self.assertEqual(len(entered_tasks), 1)
+        self.assertEqual(entered_tasks, exited_tasks)

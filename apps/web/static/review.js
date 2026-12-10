@@ -1,4 +1,18 @@
 const appShell = document.querySelector("#app-shell");
+const authScreen = document.querySelector("#auth-screen");
+const loginForm = document.querySelector("#login-form");
+const loginUsername = document.querySelector("#login-username");
+const loginPassword = document.querySelector("#login-password");
+const loginError = document.querySelector("#login-error");
+const loginSubmit = document.querySelector("#login-submit");
+const userCard = document.querySelector("#user-card");
+const userFullName = document.querySelector("#user-full-name");
+const userRoleBadge = document.querySelector("#user-role-badge");
+const userMeta = document.querySelector("#user-meta");
+const userBranchPill = document.querySelector("#user-branch-pill");
+const activeBranchSelect = document.querySelector("#active-branch-select");
+const tempPasswordNote = document.querySelector("#temp-password-note");
+const logoutBtn = document.querySelector("#logout-btn");
 const sidebar = document.querySelector("#sidebar");
 const openSidebarBtn = document.querySelector("#open-sidebar");
 const closeSidebarBtn = document.querySelector("#close-sidebar");
@@ -46,10 +60,18 @@ const modeButton = document.querySelector("#change-mode");
 const tabButtons = document.querySelectorAll(".inspector-tabs .tab-btn");
 const tabPanels = document.querySelectorAll(".inspector-body .tab-panel");
 
-const savedDraftKey = "expense-agent-draft";
-const historyStorageKey = "expense-agent-history";
+const savedDraftPrefix = "expense-agent-draft";
+const historyStoragePrefix = "expense-agent-history";
 const themeStorageKey = "expense-agent-theme";
 const maxBytes = 10 * 1024 * 1024;
+let currentUser = null;
+
+function userDraftKey() {
+  return `${savedDraftPrefix}:${currentUser?.user_id ?? "anon"}`;
+}
+function userHistoryKey() {
+  return `${historyStoragePrefix}:${currentUser?.user_id ?? "anon"}`;
+}
 
 const fields = [
   ["total", "Receipt total"],
@@ -77,6 +99,7 @@ let pages = [];
 let draft = null;
 let conversationReceiptId = null;
 let currentPolicyState = null;
+let preClaimHistory = [];
 
 // Theme initialization
 function applyTheme(theme) {
@@ -187,15 +210,16 @@ function syncPipelineFromDraft(currentDraft, policyMeta = null) {
 
 // Recent sessions list (Claude/Codex thread sidebar)
 function readSessionHistory() {
+  if (!currentUser) return [];
   try {
-    return JSON.parse(localStorage.getItem(historyStorageKey) || "[]");
+    return JSON.parse(localStorage.getItem(userHistoryKey()) || "[]");
   } catch {
     return [];
   }
 }
 
 function saveSessionHistory(currentDraft) {
-  if (!currentDraft?.id) return;
+  if (!currentDraft?.id || !currentUser) return;
   const titleParts = [
     currentDraft.category || "Expense claim",
     currentDraft.claimed_paise != null ? formatINR.format(currentDraft.claimed_paise / 100) : null,
@@ -208,8 +232,37 @@ function saveSessionHistory(currentDraft) {
   };
   const existing = readSessionHistory().filter((item) => item.id !== currentDraft.id);
   existing.unshift(entry);
-  localStorage.setItem(historyStorageKey, JSON.stringify(existing.slice(0, 12)));
+  localStorage.setItem(userHistoryKey(), JSON.stringify(existing.slice(0, 12)));
   renderSessionHistory();
+}
+
+async function syncServerDraftHistory() {
+  if (!currentUser) return;
+  try {
+    const response = await fetch("/claims/drafts");
+    if (!response.ok) return;
+    const rows = await response.json();
+    if (!Array.isArray(rows) || !rows.length) {
+      renderSessionHistory();
+      return;
+    }
+    const mapped = rows.map((item) => {
+      const titleParts = [
+        item.category || "Expense claim",
+        item.claimed_paise != null ? formatINR.format(item.claimed_paise / 100) : null,
+      ].filter(Boolean);
+      return {
+        id: item.id,
+        title: titleParts.join(" · "),
+        status: `rev ${item.revision}`,
+        updatedAt: item.updated_at ? Date.parse(item.updated_at) : Date.now(),
+      };
+    });
+    localStorage.setItem(userHistoryKey(), JSON.stringify(mapped.slice(0, 12)));
+    renderSessionHistory();
+  } catch {
+    renderSessionHistory();
+  }
 }
 
 function renderSessionHistory() {
@@ -443,6 +496,12 @@ window.agentUI = {
   selectInspectorTab,
   scrollThreadToBottom,
   autoResizeTextarea,
+  getCurrentUser() {
+    return currentUser;
+  },
+  getActiveBranchId() {
+    return currentUser?.selected_branch_id ?? currentUser?.default_branch_id ?? null;
+  },
   replaySessionTraces() {
     for (const trace of traceGroups) {
       if (!trace.el.isConnected) conversation.append(trace.el);
@@ -498,6 +557,9 @@ async function showPreview(file, input = fileInput) {
 async function post(url, body, headers) {
   const response = await fetch(url, { method: "POST", body, headers });
   const payload = await response.json().catch(() => null);
+  if (response.status === 401 && !url.startsWith("/auth/")) {
+    showLoginScreen("Your session expired. Please sign in again.");
+  }
   if (!response.ok) {
     const detail = payload?.detail;
     const fallback = response.status >= 500
@@ -606,6 +668,100 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
+function appendInlineMarkdown(parent, text) {
+  const tokenRe = /`([^`\n]+)`|\*\*([^*\n]+(?:\*[^*\n]+)*)\*\*|\*([^*\s](?:[^*\n]*[^*\s])?)\*/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    if (match[1] !== undefined) {
+      const code = document.createElement("code");
+      code.textContent = match[1];
+      parent.append(code);
+    } else if (match[2] !== undefined) {
+      const strong = document.createElement("strong");
+      appendInlineMarkdown(strong, match[2]);
+      parent.append(strong);
+    } else if (match[3] !== undefined) {
+      const em = document.createElement("em");
+      appendInlineMarkdown(em, match[3]);
+      parent.append(em);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parent.append(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function renderAssistantContent(text) {
+  const container = document.createElement("div");
+  container.className = "message-body";
+  const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  let activeList = null;
+  let activeListTag = null;
+  let paragraph = null;
+
+  const flushParagraph = () => {
+    paragraph = null;
+  };
+  const flushList = () => {
+    activeList = null;
+    activeListTag = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      const h = document.createElement("p");
+      h.className = "msg-heading";
+      const strong = document.createElement("strong");
+      appendInlineMarkdown(strong, headingMatch[1]);
+      h.append(strong);
+      container.append(h);
+      continue;
+    }
+
+    const bulletMatch = rawLine.match(/^\s*[-*•]\s+(.+)$/);
+    const orderedMatch = rawLine.match(/^\s*\d+\.\s+(.+)$/);
+    if (bulletMatch || orderedMatch) {
+      flushParagraph();
+      const tag = bulletMatch ? "ul" : "ol";
+      if (!activeList || activeListTag !== tag) {
+        activeList = document.createElement(tag);
+        activeListTag = tag;
+        container.append(activeList);
+      }
+      const li = document.createElement("li");
+      appendInlineMarkdown(li, (bulletMatch || orderedMatch)[1]);
+      activeList.append(li);
+      continue;
+    }
+
+    flushList();
+    if (!paragraph) {
+      paragraph = document.createElement("p");
+      container.append(paragraph);
+    } else {
+      paragraph.append(document.createElement("br"));
+    }
+    appendInlineMarkdown(paragraph, trimmed);
+  }
+
+  return container;
+}
+
 function chatLine(role, content) {
   const item = document.createElement("li");
   item.className = "message message-" + role;
@@ -621,8 +777,13 @@ function chatLine(role, content) {
   const speaker = document.createElement("span");
   speaker.textContent = role === "employee" ? "You" : "Expense Agent";
   header.append(speaker);
-  const body = document.createElement("p");
-  body.textContent = content;
+  let body;
+  if (role === "assistant") {
+    body = renderAssistantContent(content);
+  } else {
+    body = document.createElement("p");
+    body.textContent = content;
+  }
   item.append(header, body);
   conversation.append(item);
   syncEmptyState();
@@ -643,19 +804,20 @@ function addActivity(message) {
   return activeTrace.el;
 }
 
-async function streamClaim(url, body) {
-  const response = await fetch(url, {
+async function streamUnifiedTurn(payload) {
+  const response = await fetch("/agent/turn/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(typeof payload?.detail === "string" ? payload.detail : `Request failed (HTTP ${response.status}).`);
+    if (response.status === 401) showLoginScreen("Your session expired. Please sign in again.");
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status}).`);
   }
-  if (!response.body) throw new Error("The claim progress stream is unavailable.");
+  if (!response.body) throw new Error("The agent stream is unavailable.");
 
-  beginTrace("Processing claim & receipt");
+  beginTrace("Agent thinking & tools");
   let pending = "";
   try {
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
@@ -665,16 +827,14 @@ async function streamClaim(url, body) {
       for (const line of lines) {
         if (!line) continue;
         const event = JSON.parse(line);
-        if (event.type === "progress") addActivity(event.message);
-        if (event.type === "plan") renderAgentPlan(event.steps, event.title || "Dynamic agent plan");
+        if (event.type === "plan") renderAgentPlan(event.steps, event.title || "Agent plan");
         if (event.type === "thought") addTraceStep(event.message, "agent.plan");
-        if (event.type === "tool_call") addTraceStep(event.message || `Calling ${event.tool}`, event.tool || "mcp.tool");
-        if (event.type === "tool_result") addTraceStep(event.message || `${event.tool} completed`, event.tool ? `${event.tool}:done` : "mcp.result");
-        if (event.type === "reflection") addTraceStep(event.message, "ocr.reflect");
+        if (event.type === "tool_call") addTraceStep(event.message || `Calling ${event.tool}`, event.tool || "tool");
+        if (event.type === "tool_result") addTraceStep(event.message || `${event.tool} completed`, event.tool ? `${event.tool}:done` : "tool.result");
+        if (event.type === "reflection") addTraceStep(event.message, "guardrail.reflect");
         if (event.type === "result") {
-          addTraceStep("Draft saved and validated", "db.checkpoint");
-          endTrace("done", "Completed receipt & draft check");
-          return event.draft;
+          endTrace("done", event.turn?.needs_receipt ? "Receipt needed" : "Turn complete");
+          return event.turn;
         }
         if (event.type === "error") {
           addTraceStep(event.message, "error");
@@ -685,7 +845,7 @@ async function streamClaim(url, body) {
         }
       }
     }
-    throw new Error("The connection ended before the draft result arrived. Try again.");
+    throw new Error("The connection ended before the agent replied. Try again.");
   } catch (err) {
     if (activeTrace) endTrace("error", "Stream interrupted");
     throw err;
@@ -703,16 +863,15 @@ function setAttachmentChip(label) {
   clearAttachmentBtn.hidden = Boolean(draft);
 }
 
-function showDraft(updatedDraft) {
+function syncDraftChrome(updatedDraft) {
   if (traceOwnerDraftId && traceOwnerDraftId !== updatedDraft.id) {
     traceGroups.length = 0;
   }
   traceOwnerDraftId = updatedDraft.id;
   draft = updatedDraft;
-  currentPolicyState = null;
 
   conversationReceiptId = draft.receipt_id;
-  sessionStorage.setItem(savedDraftKey, draft.id);
+  if (currentUser) sessionStorage.setItem(userDraftKey(), draft.id);
   attachButton.title = "Replace receipt";
   attachButton.setAttribute("aria-label", attachButton.title);
   attachButton.querySelector(".attach-label").textContent = "Replace receipt";
@@ -720,7 +879,7 @@ function showDraft(updatedDraft) {
   sendButton.textContent = "Send reply";
   messageInput.value = "";
   autoResizeTextarea();
-  messageInput.placeholder = "Reply to the agent or correct an amount…";
+  messageInput.placeholder = "Reply to the agent or ask a question…";
 
   const titleLabel = [
     draft.category || "Expense Claim",
@@ -732,22 +891,7 @@ function showDraft(updatedDraft) {
   revisionBadge.textContent = `rev ${draft.revision}`;
   revisionBadge.hidden = false;
 
-  const statusMap = {
-    awaiting_details: ["Needs details", "attention"],
-    needs_correction: ["Needs fix", "attention"],
-    needs_review: ["Needs review", "attention"],
-    ready_for_policy: ["Ready for policy", "ready"],
-  };
-  const [statusLabel, pillState] = statusMap[draft.status] || ["Draft", "idle"];
-  setAgentStatus(statusLabel, pillState);
-  syncPipelineFromDraft(draft);
   saveSessionHistory(draft);
-
-  conversation.replaceChildren();
-  for (const message of draft.messages) chatLine(message.role, message.content);
-  syncEmptyState();
-  updateInspectorChecks(draft, null);
-  document.dispatchEvent(new CustomEvent("expense:draft", { detail: draft }));
 
   pages = draft.pages;
   pageSelect.replaceChildren(...pages.map((page, index) => new Option(`Page ${page.page_number}`, index)));
@@ -768,6 +912,26 @@ function showDraft(updatedDraft) {
   }
 }
 
+function showDraft(updatedDraft) {
+  currentPolicyState = null;
+  syncDraftChrome(updatedDraft);
+
+  const statusMap = {
+    awaiting_details: ["Needs details", "attention"],
+    needs_correction: ["Needs fix", "attention"],
+    needs_review: ["Needs review", "attention"],
+    ready_for_policy: ["Ready for policy", "ready"],
+  };
+  const [statusLabel, pillState] = statusMap[draft.status] || ["Draft", "idle"];
+  setAgentStatus(statusLabel, pillState);
+
+  conversation.replaceChildren();
+  for (const message of draft.messages) chatLine(message.role, message.content);
+  syncEmptyState();
+  updateInspectorChecks(draft, null);
+  document.dispatchEvent(new CustomEvent("expense:draft", { detail: draft }));
+}
+
 function resetPreview() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
@@ -781,12 +945,13 @@ function resetPreview() {
 function startAnotherDraft() {
   draft = null;
   currentPolicyState = null;
+  preClaimHistory = [];
   activeTrace = null;
   traceOwnerDraftId = null;
   traceGroups.length = 0;
   document.dispatchEvent(new CustomEvent("expense:draft", { detail: null }));
   conversationReceiptId = null;
-  sessionStorage.removeItem(savedDraftKey);
+  if (currentUser) sessionStorage.removeItem(userDraftKey());
   conversationForm.reset();
   autoResizeTextarea();
   attachButton.title = "Attach receipt";
@@ -856,10 +1021,14 @@ newClaimButton.addEventListener("click", () => {
 async function restoreDraft(id) {
   setAgentStatus("Loading…", "working");
   const response = await fetch(`/claims/drafts/${encodeURIComponent(id)}`);
+  if (response.status === 401) {
+    showLoginScreen("Please sign in to view your saved draft.");
+    return;
+  }
   if (response.ok) {
     showDraft(await response.json());
   } else if (response.status === 404) {
-    sessionStorage.removeItem(savedDraftKey);
+    if (currentUser) sessionStorage.removeItem(userDraftKey());
     setAgentStatus("Ready", "idle");
     setStatus("This draft could not be found. Start a new claim.", "error");
   } else {
@@ -932,35 +1101,45 @@ conversationForm.addEventListener("submit", async (event) => {
   try {
     if (await handlePolicyReply(message)) return;
     chatLine("employee", message);
-    let url = "/claims/drafts/stream";
-    let body;
-    if (draft) {
-      url = `/claims/drafts/${encodeURIComponent(draft.id)}/messages/stream`;
-      body = { revision: draft.revision, message };
-    } else {
-      if (!conversationReceiptId) {
-        const selected = conversationFile.files[0];
-        if (!selected || selected.size === 0 || selected.size > maxBytes) {
-          setStatus("Attach a receipt file (PDF, PNG, or JPEG up to 10 MiB) before starting.", "error");
-          setAgentStatus("Needs receipt", "attention");
-          return;
-        }
-        beginTrace("Uploading & reading receipt");
-        addTraceStep(`Uploading ${selected.name}`, "upload.receipt");
-        const data = new FormData();
-        data.append("file", selected);
-        conversationReceiptId = (await post("/receipts", data)).receipt_id;
-        endTrace("done", "Receipt uploaded");
-        if (expenseFlowDebug) debugger; // Inspect the returned receipt ID.
+    messageInput.value = "";
+    autoResizeTextarea();
+    setStatus("");
+
+    if (!draft && !conversationReceiptId && conversationFile.files[0]) {
+      const selected = conversationFile.files[0];
+      if (selected.size === 0 || selected.size > maxBytes) {
+        setStatus("Attach a receipt file (PDF, PNG, or JPEG up to 10 MiB) before starting.", "error");
+        setAgentStatus("Needs receipt", "attention");
+        return;
       }
-      body = { receipt_id: conversationReceiptId, message };
+      beginTrace("Uploading receipt");
+      addTraceStep(`Uploading ${selected.name}`, "upload.receipt");
+      const data = new FormData();
+      data.append("file", selected);
+      conversationReceiptId = (await post("/receipts", data)).receipt_id;
+      endTrace("done", "Receipt uploaded");
+      if (expenseFlowDebug) debugger; // Inspect the returned receipt ID.
     }
 
-    setStatus("");
-    if (expenseFlowDebug) debugger; // Inspect the draft URL and request body.
-    const saved = await streamClaim(url, body);
-    if (expenseFlowDebug) debugger; // Inspect the saved draft and its status.
-    showDraft(saved);
+    const turn = await streamUnifiedTurn({
+      message,
+      draft_id: draft?.id || null,
+      receipt_id: draft ? null : conversationReceiptId,
+      revision: draft?.revision ?? null,
+      history: draft ? [] : preClaimHistory,
+    });
+
+    if (turn.draft) {
+      preClaimHistory = [];
+      syncDraftChrome(turn.draft);
+      updateInspectorChecks(turn.draft, { inputs: turn.inputs || {}, result: turn.policy_review || null });
+      document.dispatchEvent(new CustomEvent("expense:turn", { detail: turn }));
+    } else {
+      chatLine("assistant", turn.reply);
+      preClaimHistory.push({ role: "employee", content: message }, { role: "assistant", content: turn.reply });
+      preClaimHistory = preClaimHistory.slice(-10);
+      setAgentStatus(turn.needs_receipt ? "Needs receipt" : "Ready", turn.needs_receipt ? "attention" : "idle");
+    }
     setStatus("");
   } catch (error) {
     if (error.status === 409 && draft) {
@@ -982,13 +1161,130 @@ conversationForm.addEventListener("submit", async (event) => {
   }
 });
 
-const savedDraftId = sessionStorage.getItem(savedDraftKey);
-if (savedDraftId) {
-  sendButton.disabled = modeButton.disabled = true;
-  restoreDraft(savedDraftId)
-    .catch((error) => setStatus(error.message, "error"))
-    .finally(() => { sendButton.disabled = modeButton.disabled = false; });
+function showLoginScreen(errorMessage = "") {
+  currentUser = null;
+  appShell.hidden = true;
+  authScreen.hidden = false;
+  userCard.hidden = true;
+  if (errorMessage) {
+    loginError.textContent = errorMessage;
+    loginError.hidden = false;
+  } else {
+    loginError.hidden = true;
+  }
+  loginUsername?.focus();
 }
+
+async function populateBranchSelector(user) {
+  if (user.branch_scope === "single" && user.branches.length === 1) {
+    const b = user.branches[0];
+    userBranchPill.textContent = b.code ? `${b.name} (${b.code})` : b.name;
+    userBranchPill.hidden = false;
+    activeBranchSelect.hidden = true;
+    return;
+  }
+
+  userBranchPill.hidden = true;
+  activeBranchSelect.hidden = false;
+  let branches = user.branches || [];
+  if (user.branch_scope === "all") {
+    try {
+      const optRes = await fetch("/claims/policy-options");
+      if (optRes.ok) {
+        const opts = await optRes.json();
+        branches = opts.branches || [];
+      }
+    } catch {
+      branches = [];
+    }
+  }
+  activeBranchSelect.replaceChildren(new Option("Ask per claim / auto-detect", ""));
+  for (const b of branches) {
+    activeBranchSelect.append(new Option(b.code ? `${b.name} (${b.code})` : b.name, String(b.id)));
+  }
+  const activeId = user.selected_branch_id ?? user.default_branch_id;
+  activeBranchSelect.value = activeId ? String(activeId) : "";
+}
+
+async function applyAuthenticatedUser(user) {
+  currentUser = user;
+  authScreen.hidden = true;
+  appShell.hidden = false;
+  userCard.hidden = false;
+  userFullName.textContent = user.full_name || user.user_name;
+  userRoleBadge.textContent = user.role_name;
+  userMeta.textContent = [user.employee_code, user.email || user.user_name].filter(Boolean).join(" · ");
+  tempPasswordNote.hidden = !user.is_temporary_password;
+  await populateBranchSelector(user);
+  await syncServerDraftHistory();
+  const savedDraftId = sessionStorage.getItem(userDraftKey());
+  if (savedDraftId) {
+    sendButton.disabled = modeButton.disabled = true;
+    restoreDraft(savedDraftId)
+      .catch((error) => setStatus(error.message, "error"))
+      .finally(() => { sendButton.disabled = modeButton.disabled = false; });
+  } else {
+    startAnotherDraft();
+  }
+}
+
+loginForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  loginError.hidden = true;
+  loginSubmit.disabled = true;
+  try {
+    const user = await post(
+      "/auth/login",
+      JSON.stringify({ username: loginUsername.value.trim(), password: loginPassword.value }),
+      { "Content-Type": "application/json" },
+    );
+    loginPassword.value = "";
+    await applyAuthenticatedUser(user);
+  } catch (err) {
+    loginError.textContent = err.message;
+    loginError.hidden = false;
+  } finally {
+    loginSubmit.disabled = false;
+  }
+});
+
+logoutBtn?.addEventListener("click", async () => {
+  try {
+    await post("/auth/logout", "", {});
+  } finally {
+    startAnotherDraft();
+    showLoginScreen();
+  }
+});
+
+activeBranchSelect?.addEventListener("change", async () => {
+  const val = activeBranchSelect.value ? Number(activeBranchSelect.value) : null;
+  try {
+    const updated = await post(
+      "/auth/active-branch",
+      JSON.stringify({ branch_id: val }),
+      { "Content-Type": "application/json" },
+    );
+    currentUser = updated;
+  } catch (err) {
+    setStatus(err.message, "error");
+    await populateBranchSelector(currentUser);
+  }
+});
+
+(async function bootstrapAuth() {
+  try {
+    const response = await fetch("/auth/me");
+    if (!response.ok) {
+      showLoginScreen();
+      return;
+    }
+    const user = await response.json();
+    await applyAuthenticatedUser(user);
+  } catch {
+    showLoginScreen("Could not reach the server to verify your session.");
+  }
+})();
 
 async function handleReplacementUpload(selected) {
   if (!selected || !draft) return;

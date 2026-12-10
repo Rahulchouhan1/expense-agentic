@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 import json
 from typing import Any
@@ -150,3 +151,113 @@ class ExpenseMCPClient:
             return json.loads(joined)
         except json.JSONDecodeError:
             return joined
+
+
+class _LoopMCPWorker:
+    """Owns one ExpenseMCPClient inside a single dedicated asyncio.Task to satisfy AnyIO task affinity."""
+
+    def __init__(self, client_factory: Callable[[], ExpenseMCPClient]) -> None:
+        self._client_factory = client_factory
+        self._queue: asyncio.Queue[tuple[str, str, dict[str, Any] | None, asyncio.Future[Any]] | None] = asyncio.Queue()
+        self._task: asyncio.Task[None] | None = None
+
+    def ensure_started(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run())
+
+    async def request(self, op: str, tool_name: str = "", arguments: dict[str, Any] | None = None) -> Any:
+        self.ensure_started()
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Any] = loop.create_future()
+        await self._queue.put((op, tool_name, arguments, fut))
+        return await fut
+
+    async def close(self) -> None:
+        if self._task is not None and not self._task.done():
+            await self._queue.put(None)
+            try:
+                await self._task
+            except Exception:
+                pass
+        self._task = None
+
+    async def _run(self) -> None:
+        client: ExpenseMCPClient | None = None
+        tools_cache: list[dict[str, Any]] | None = None
+        try:
+            while True:
+                item = await self._queue.get()
+                if item is None:
+                    break
+                op, tool_name, arguments, fut = item
+                try:
+                    if client is None or client._session is None:
+                        client = self._client_factory()
+                        await client.__aenter__()
+                        tools_cache = await client.list_tools_for_llm()
+                    if op == "list_tools":
+                        res: Any = list(tools_cache or [])
+                    else:
+                        res = await client.call_tool(tool_name, arguments)
+                        if not res.ok and res.error and (
+                            "closed" in res.error.lower() or "stream" in res.error.lower()
+                        ):
+                            await client.__aexit__(None, None, None)
+                            client = self._client_factory()
+                            await client.__aenter__()
+                            tools_cache = await client.list_tools_for_llm()
+                            res = await client.call_tool(tool_name, arguments)
+                    if not fut.done():
+                        fut.set_result(res)
+                except BaseException as exc:
+                    if client is not None:
+                        try:
+                            await client.__aexit__(type(exc), exc, exc.__traceback__)
+                        except Exception:
+                            pass
+                        client = None
+                        tools_cache = None
+                    if not fut.done():
+                        fut.set_exception(exc)
+        finally:
+            if client is not None:
+                try:
+                    await client.__aexit__(None, None, None)
+                except Exception:
+                    pass
+
+
+class SharedMCPPool:
+    """Lazy, auto-reconnecting pooled MCP client per event loop via a dedicated owner task."""
+
+    def __init__(self, client_factory: Callable[[], ExpenseMCPClient] = ExpenseMCPClient) -> None:
+        self._client_factory = client_factory
+        self._by_loop: dict[int, _LoopMCPWorker] = {}
+
+    def _worker(self) -> _LoopMCPWorker:
+        loop_id = id(asyncio.get_running_loop())
+        worker = self._by_loop.get(loop_id)
+        if worker is None:
+            worker = _LoopMCPWorker(self._client_factory)
+            self._by_loop[loop_id] = worker
+        return worker
+
+    async def list_tools_for_llm(self) -> list[dict[str, Any]]:
+        return await self._worker().request("list_tools")
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any] | None = None) -> MCPToolResponse:
+        return await self._worker().request("call_tool", tool_name, arguments)
+
+    async def close(self) -> None:
+        loop_id = id(asyncio.get_running_loop())
+        worker = self._by_loop.pop(loop_id, None)
+        if worker is not None:
+            await worker.close()
+
+
+_SHARED_POOL = SharedMCPPool()
+
+
+def get_shared_mcp_pool() -> SharedMCPPool:
+    """Return the shared auto-reconnecting MCP pool."""
+    return _SHARED_POOL

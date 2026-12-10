@@ -9,9 +9,10 @@ class ClaimEvidence:
     claimed_paise: int
     extracted_paise: int
     documents: frozenset[str]
+    required_documents: frozenset[str] = frozenset()
 
 
-REQUIRED_DOCUMENTS = {"voucher", "conveyance_statement", "expense_summary"}
+REQUIRED_DOCUMENTS: frozenset[str] = frozenset()
 
 
 def amount_findings(claimed_paise: int, extracted_paise: int) -> list[str]:
@@ -26,10 +27,14 @@ def amount_findings(claimed_paise: int, extracted_paise: int) -> list[str]:
 def preview(claim: ClaimEvidence, as_of: date) -> dict:
     findings = []
     age = (as_of - claim.bill_date).days
-    if age < 0 or age > 45:
+    if age < 0:
+        findings.append(f"Bill date {claim.bill_date.isoformat()} cannot be in the future (today is {as_of.isoformat()}).")
+    elif age > 45:
         findings.append("Provide a bill dated within the last 45 days.")
     findings.extend(amount_findings(claim.claimed_paise, claim.extracted_paise))
-    for name in sorted(REQUIRED_DOCUMENTS - claim.documents):
+    if not claim.documents:
+        findings.append("Attach at least one supporting bill or document.")
+    for name in sorted(claim.required_documents - claim.documents):
         findings.append(f"Attach the {name.replace('_', ' ')}.")
     return {"preview": "needs_fix" if findings else "checks_passed", "findings": findings}
 
@@ -46,6 +51,7 @@ def validate_claim_creation(
     line_item_amounts_inr: list[float],
     attached_documents: frozenset[str],
     as_of: date,
+    required_documents: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Run deterministic policy checks for expense claim creation."""
     bill_paise = to_paise(bill_amount_inr)
@@ -56,6 +62,7 @@ def validate_claim_creation(
             claimed_paise=bill_paise,
             extracted_paise=line_sum_paise,
             documents=attached_documents,
+            required_documents=required_documents,
         ),
         as_of,
     )

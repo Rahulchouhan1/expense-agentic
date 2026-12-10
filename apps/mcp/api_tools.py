@@ -7,6 +7,7 @@ import uuid
 
 import httpx
 
+from apps.api.config import get_settings
 from apps.api.schemas.claims import CreateClaimRequest
 from apps.mcp.schemas import ClaimMutationToolResult, ClaimStatusToolResult
 
@@ -46,6 +47,9 @@ class BackendAPIClient:
     ) -> tuple[httpx.Response | None, str, tuple[str, str] | None]:
         resolved_trace = trace_id or str(uuid.uuid4())
         req_headers = {"X-Trace-Id": resolved_trace}
+        internal_secret = get_settings().INTERNAL_API_SECRET
+        if internal_secret and internal_secret.get_secret_value().strip():
+            req_headers["X-Internal-Token"] = internal_secret.get_secret_value().strip()
         if headers:
             req_headers.update(headers)
 

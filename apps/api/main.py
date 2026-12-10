@@ -1,45 +1,38 @@
 import json
 import logging
 from functools import partial
-from collections.abc import Iterator
 from datetime import date
-from fastapi import Form, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, Form, FastAPI, HTTPException, UploadFile
 from fastapi import Path as PathParameter
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi import Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictInt
+from apps.api.agent_turn import AgentTurnRequest, stream_agent_turn
+from apps.api.auth import AuthenticatedUser, get_current_user
 from apps.api.flow_debug import pause_flow
+from apps.api.routes.auth import router as auth_router
 from apps.api.claim_drafts import (
-    EmployeeMessage,
-    confirm_review,
-    replace_receipt,
     DraftConflict,
     DraftResponse,
-    ReplyToDraft,
-    StartDraft,
-    create_draft,
-    find_draft_for_receipt,
+    EmployeeMessage,
+    confirm_review,
     get_draft,
-    update_draft,
+    list_user_drafts,
+    replace_receipt,
 )
-from apps.api.claim_threads import ThreadUpdate, prepare_creation, read_thread, route_policy_reply, save_thread
+from apps.api.claim_threads import ThreadUpdate, prepare_creation, read_thread, save_thread
 from apps.api.database import DatabaseUnavailable
-from apps.api.policy_agent import PolicyProgress, choose_policy_action, initial_policy_progress
-from apps.api.policy_resolution import match_expense_reply, resolve_inputs
 from apps.api.policy_review import PolicyInput, PolicyReview, PolicyUnavailable, check_policy, policy_options
-from apps.mcp.schemas import PolicyOptions
-from packages.llm.claim_messages import interpret_claim_message
+from apps.mcp.schemas import PolicyOption, PolicyOptions
 from apps.api.receipt_review import ClaimDetails, ReceiptReview, review_receipt
 from packages.domain.rules import ClaimEvidence, preview
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 from packages.documents.formats import detect_receipt_type, validate_receipt
-from packages.documents.triage import triage_document
 from packages.documents.voucher import PageReceipt, extract_voucher_fields
-from apps.worker.agent_runner import ExpenseClaimAgentRunner
 from packages.llm.gemini_receipts import VisionUnavailable, read_receipt_fields
 from packages.llm.groq_receipts import groq_config, read_groq_receipt_fields
 
@@ -47,6 +40,7 @@ app = FastAPI(
     title="Expense claim preview",
     swagger_ui_parameters={"tryItOutEnabled": True},
 )
+app.include_router(auth_router)
 
 
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web" / "static"
@@ -75,7 +69,7 @@ CHUNK_SIZE = 64 * 1024
 
 
 @app.post("/receipts", status_code=201)
-def receive_receipt(file: UploadFile):
+def receive_receipt(file: UploadFile, _: AuthenticatedUser = Depends(get_current_user)):
     pause_flow("upload")
     receipt_id = uuid4().hex
     RECEIPT_DIR.mkdir(exist_ok=True)
@@ -119,12 +113,16 @@ ReceiptId = Annotated[
 
 
 @app.post("/receipts/{receipt_id}/extract")
-def extract_receipt(receipt_id: ReceiptId) -> list[PageReceipt]:
+def extract_receipt(receipt_id: ReceiptId, _: AuthenticatedUser = Depends(get_current_user)) -> list[PageReceipt]:
     return read_saved_receipt(receipt_id)
 
 
 @app.post("/receipts/{receipt_id}/review")
-def review_uploaded_receipt(receipt_id: ReceiptId, claim: ClaimDetails) -> ReceiptReview:
+def review_uploaded_receipt(
+    receipt_id: ReceiptId,
+    claim: ClaimDetails,
+    _: AuthenticatedUser = Depends(get_current_user),
+) -> ReceiptReview:
     return review_receipt(read_saved_receipt(receipt_id), claim)
 
 
@@ -133,17 +131,31 @@ def read_saved_receipt(receipt_id: str) -> list[PageReceipt]:
     try:
         with receipt_path.open("rb") as source:
             media_type = detect_receipt_type(source)
-            api_key, model = groq_config()
-            reader = partial(read_groq_receipt_fields, api_key=api_key, model=model) if api_key else read_receipt_fields
-            vision_source = "groq" if api_key else "gemini"
+            api_key, model = groq_config("vision")
+            if api_key:
+                try:
+                    reader = partial(read_groq_receipt_fields, api_key=api_key, model=model)
+                    vision_source = "groq"
+                    if media_type != "application/pdf":
+                        fields = reader(source.read(), media_type=media_type).model_dump(exclude_none=True)
+                        return [PageReceipt(
+                            page_number=1,
+                            source=vision_source if fields else "unreadable",
+                            **fields,
+                        )]
+                    return extract_voucher_fields(source, reader, vision_source=vision_source)
+                except VisionUnavailable as groq_exc:
+                    logging.getLogger(__name__).warning("Groq receipt vision unavailable (%s); trying Gemini fallback.", groq_exc)
+                    source.seek(0)
+            vision_source = "gemini"
             if media_type != "application/pdf":
-                fields = reader(source.read(), media_type=media_type).model_dump(exclude_none=True)
+                fields = read_receipt_fields(source.read(), media_type=media_type).model_dump(exclude_none=True)
                 return [PageReceipt(
                     page_number=1,
                     source=vision_source if fields else "unreadable",
                     **fields,
                 )]
-            return extract_voucher_fields(source, reader, vision_source=vision_source)
+            return extract_voucher_fields(source, read_receipt_fields, vision_source=vision_source)
     except FileNotFoundError as exc:
         raise HTTPException(404, "Receipt not found.") from exc
     except VisionUnavailable as exc:
@@ -165,147 +177,85 @@ async def draft_conflict(_: Request, error: DraftConflict) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": str(error)})
 
 
-@app.post("/claims/drafts")
-def start_claim_draft(request: StartDraft) -> DraftResponse:
-    return next(event for event in start_draft_steps(request) if isinstance(event, DraftResponse))
-
-
-def start_draft_steps(request: StartDraft) -> Iterator[str | DraftResponse]:
-    yield "Looking up the receipt's draft…"
-    existing = find_draft_for_receipt(request.receipt_id)
-    if existing is not None:
-        yield existing
-        return
-    pause_flow("draft_start")
-    yield "Reading the receipt and extracting fields…"
-    pages = read_saved_receipt(request.receipt_id.hex)
-    pause_flow("receipt_read")
-    yield "Interpreting your claim message…"
-    changes = interpret_claim_message(request.message)
-    pause_flow("message_read")
-    yield "Checking the amount and saving the draft…"
-    yield create_draft(request, changes, pages)
-
-
-@app.get("/claims/drafts/{draft_id}")
-def load_claim_draft(draft_id: UUID) -> DraftResponse:
-    draft = get_draft(draft_id)
-    if draft is None:
-        raise HTTPException(404, "Claim draft not found.")
+def _assert_draft_access(draft: DraftResponse, user: AuthenticatedUser) -> DraftResponse:
+    owner_id = getattr(draft, "user_id", None)
+    if owner_id is not None and owner_id != user.user_id and user.role_name != "super_admin":
+        raise HTTPException(403, "You do not have access to this claim draft.")
     return draft
 
 
-@app.post("/claims/drafts/{draft_id}/messages")
-def reply_to_claim_draft(draft_id: UUID, request: ReplyToDraft) -> DraftResponse:
-    return next(event for event in reply_draft_steps(draft_id, request) if isinstance(event, DraftResponse))
+def _assert_branch_access(branch_id: int | None, user: AuthenticatedUser) -> None:
+    if branch_id is not None and not user.can_access_branch(branch_id):
+        raise HTTPException(403, "You do not have access to the selected branch.")
 
 
-def reply_draft_steps(draft_id: UUID, request: ReplyToDraft) -> Iterator[str | DraftResponse]:
-    yield "Loading your saved draft and receipt details…"
-    draft = load_claim_draft(draft_id)
-    if request.revision != draft.revision:
-        raise DraftConflict("The draft changed in another request. Reload it and check the latest reply.")
-    yield "Interpreting your reply…"
-    changes = interpret_claim_message(request.message, draft.messages[-1].content)
-    pause_flow("draft_reply")
-    yield "Rechecking the amount and saving your reply…"
-    yield update_draft(draft, request, changes)
+def _scope_options_for_user(options: PolicyOptions, user: AuthenticatedUser) -> PolicyOptions:
+    if user.branch_scope == "all":
+        return options
+    return PolicyOptions(
+        expenses=options.expenses,
+        branches=[PolicyOption(id=b.id, name=b.name) for b in user.branches],
+    )
 
 
-def stream_draft(steps: Iterator[str | DraftResponse]) -> StreamingResponse:
-    def events() -> Iterator[str]:
+@app.get("/claims/drafts")
+def list_my_drafts(user: AuthenticatedUser = Depends(get_current_user)) -> list[dict]:
+    return list_user_drafts(user.user_id)
+
+
+@app.post("/agent/turn/stream")
+async def unified_agent_turn(
+    body: AgentTurnRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> StreamingResponse:
+    async def events():
         try:
-            for step in steps:
-                if isinstance(step, str):
-                    event = {"type": "progress", "message": step}
-                else:
-                    event = {"type": "result", "draft": step.model_dump(mode="json")}
+            async for event in stream_agent_turn(body, user):
                 yield json.dumps(event) + "\n"
+        except HTTPException as exc:
+            yield json.dumps({"type": "error", "status": exc.status_code, "message": str(exc.detail)}) + "\n"
+        except DraftConflict as exc:
+            yield json.dumps({"type": "error", "status": 409, "message": str(exc)}) + "\n"
+        except (DatabaseUnavailable, VisionUnavailable) as exc:
+            yield json.dumps({"type": "error", "status": 503, "message": str(exc)}) + "\n"
         except Exception as exc:
-            if isinstance(exc, HTTPException):
-                code, message = exc.status_code, exc.detail
-            elif isinstance(exc, DraftConflict):
-                code, message = 409, str(exc)
-            elif isinstance(exc, (DatabaseUnavailable, VisionUnavailable)):
-                code, message = 503, str(exc)
-            else:
-                logging.getLogger(__name__).error("Draft stream failed (%s)", type(exc).__name__)
-                code, message = 500, "The draft could not be processed. Try again."
-            yield json.dumps({"type": "error", "status": code, "message": message}) + "\n"
+            logging.getLogger(__name__).error("Unified agent turn failed (%s)", type(exc).__name__)
+            yield json.dumps({"type": "error", "status": 500, "message": "Could not process your request. Try again."}) + "\n"
 
     return StreamingResponse(
-        events(), media_type="application/x-ndjson",
+        events(),
+        media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
-@app.post("/claims/drafts/stream")
-def stream_new_draft(request: StartDraft) -> StreamingResponse:
-    return stream_draft(start_draft_steps(request))
+@app.get("/claims/drafts/{draft_id}")
+def load_claim_draft(draft_id: UUID, user: AuthenticatedUser = Depends(get_current_user)) -> DraftResponse:
+    draft = get_draft(draft_id)
+    if draft is None:
+        raise HTTPException(404, "Claim draft not found.")
+    return _assert_draft_access(draft, user)
 
-
-@app.post("/claims/drafts/{draft_id}/messages/stream")
-def stream_draft_reply(draft_id: UUID, request: ReplyToDraft) -> StreamingResponse:
-    return stream_draft(reply_draft_steps(draft_id, request))
 
 @app.get("/claims/policy-options")
-async def get_policy_options() -> PolicyOptions:
+async def get_policy_options(user: AuthenticatedUser = Depends(get_current_user)) -> PolicyOptions:
     try:
-        return await policy_options()
+        options = await policy_options()
+        return _scope_options_for_user(options, user)
     except PolicyUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
 
 
-class ExpenseReply(BaseModel):
-    message: EmployeeMessage
-
-
-@app.post("/claims/resolve-expense-type")
-async def resolve_expense_type(body: ExpenseReply) -> dict:
-    options = await get_policy_options()
-    selected = await run_in_threadpool(match_expense_reply, body.message, options)
-    return {"expense_id": selected}
-
-
-@app.post("/claims/drafts/{draft_id}/resolve-policy")
-async def resolve_draft_policy(
-    draft_id: UUID, revision: int, progress: PolicyProgress | None = None,
-) -> dict:
-    draft = await run_in_threadpool(load_claim_draft, draft_id)
-    if draft.revision != revision or draft.status != "ready_for_policy":
-        raise DraftConflict("Refresh the draft before checking policy.")
-
-    inputs = progress if progress is not None else initial_policy_progress(draft)
-    choice = await run_in_threadpool(choose_policy_action, draft, inputs, can_resolve=True)
-    options = await get_policy_options() if progress is None or choice.action == "resolve_details" else None
-    actions = [choice.action]
-    if choice.action == "resolve_details" and options is not None:
-        resolved = await run_in_threadpool(resolve_inputs, draft, options)
-        next_field = resolved.pop("next_field", None)
-        inputs = PolicyProgress.model_validate({**resolved, **inputs.model_dump(exclude_none=True)})
-        choice = await run_in_threadpool(
-            choose_policy_action, draft, inputs, can_resolve=False, suggested_field=next_field,
-        )
-        actions.append(choice.action)
-
-    pause_flow("policy_inputs")
-    result = None
-    if choice.action == "check_policy":
-        result = await check_policy(draft, PolicyInput(revision=revision, **inputs.model_dump()))
-    latest = await run_in_threadpool(load_claim_draft, draft_id)
-    if latest.revision != revision:
-        raise DraftConflict("The draft changed during policy validation.")
-    values = inputs.model_dump(exclude_defaults=True)
-    values.update(expense_id=inputs.expense_id, branch_id=inputs.branch_id, receipt_date=inputs.receipt_date)
-    return {"options": options, "inputs": values, "result": result,
-            "next_field": choice.field, "agent_actions": actions}
-
-
 @app.post("/claims/drafts/{draft_id}/policy-check")
-async def check_draft_policy(draft_id: UUID, body: PolicyInput) -> PolicyReview:
-    draft = await run_in_threadpool(load_claim_draft, draft_id)
+async def check_draft_policy(
+    draft_id: UUID,
+    body: PolicyInput,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> PolicyReview:
+    draft = _assert_draft_access(await run_in_threadpool(load_claim_draft, draft_id, user), user)
+    _assert_branch_access(body.branch_id, user)
     result = await check_policy(draft, body)
-    latest = await run_in_threadpool(load_claim_draft, draft_id)
+    latest = _assert_draft_access(await run_in_threadpool(load_claim_draft, draft_id, user), user)
     if latest.revision != draft.revision:
         raise DraftConflict("The draft changed. Refresh and check policy again.")
     return result
@@ -316,8 +266,13 @@ class ConfirmReviewInput(PolicyInput):
 
 
 @app.post("/claims/drafts/{draft_id}/confirm-review")
-async def confirm_draft_review(draft_id: UUID, body: ConfirmReviewInput):
-    draft = await run_in_threadpool(load_claim_draft, draft_id)
+async def confirm_draft_review(
+    draft_id: UUID,
+    body: ConfirmReviewInput,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    draft = _assert_draft_access(await run_in_threadpool(load_claim_draft, draft_id, user), user)
+    _assert_branch_access(body.branch_id, user)
     result = await check_policy(draft, body)
     pause_flow("review_confirmation")
     if not result.budget or result.budget.status not in ("within_budget", "exception_required") or result.budget.message != body.reviewed_budget:
@@ -341,23 +296,17 @@ async def confirm_draft_review(draft_id: UUID, body: ConfirmReviewInput):
 
 
 @app.get("/claims/drafts/{draft_id}/thread")
-def get_claim_thread(draft_id: UUID):
-    load_claim_draft(draft_id)
+def get_claim_thread(draft_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):
+    _assert_draft_access(load_claim_draft(draft_id, user), user)
     return read_thread(draft_id)
 
 
 @app.post("/claims/drafts/{draft_id}/thread")
-def save_claim_thread(draft_id: UUID, body: ThreadUpdate):
+def save_claim_thread(draft_id: UUID, body: ThreadUpdate, user: AuthenticatedUser = Depends(get_current_user)):
+    _assert_draft_access(load_claim_draft(draft_id, user), user)
     save_thread(draft_id, body)
     return {"saved": True}
 
-
-@app.post("/claims/drafts/{draft_id}/route-policy-reply")
-async def route_claim_reply(draft_id: UUID, body: ThreadUpdate):
-    draft = await run_in_threadpool(load_claim_draft, draft_id)
-    if draft.revision != body.revision:
-        raise DraftConflict("The draft changed. Reload the conversation.")
-    return await route_policy_reply(draft, body)
 
 class RejectDraftInput(BaseModel):
     revision: int
@@ -365,9 +314,9 @@ class RejectDraftInput(BaseModel):
 
 
 @app.post("/claims/drafts/{draft_id}/reject")
-def reject_draft(draft_id: UUID, body: RejectDraftInput) -> DraftResponse:
+def reject_draft(draft_id: UUID, body: RejectDraftInput, user: AuthenticatedUser = Depends(get_current_user)) -> DraftResponse:
     pause_flow("reject")
-    draft = load_claim_draft(draft_id)
+    draft = _assert_draft_access(load_claim_draft(draft_id, user), user)
     if draft.revision != body.revision or draft.status != "ready_for_policy":
         raise DraftConflict("Reload the current draft before recording a decision.")
     if body.stage == "creation":
@@ -390,44 +339,19 @@ class CreationReply(BaseModel):
 
 
 @app.post("/claims/drafts/{draft_id}/prepare-creation")
-async def prepare_claim_creation(draft_id: UUID, body: CreationReply):
-    draft = await run_in_threadpool(load_claim_draft, draft_id)
+async def prepare_claim_creation(
+    draft_id: UUID,
+    body: CreationReply,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    draft = _assert_draft_access(await run_in_threadpool(load_claim_draft, draft_id, user), user)
     if draft.revision != body.revision or not draft.messages[-1].content.startswith("Draft review confirmed for INR "):
         raise DraftConflict("Confirm the current draft before preparing claim creation.")
     pause_flow("creation_approval")
-    message = await prepare_creation(draft, body.message)
+    message = await prepare_creation(draft, body.message, user=user)
     threads = await run_in_threadpool(read_thread, draft_id)
     state = next((row["state"] for row in threads if row["revision"] == body.revision), {})
     return {"message": message, "created": bool((state.get("creation") or {}).get("claim_id"))}
-
-class AgentRunInput(BaseModel):
-    revision: int
-    inputs: dict = {}
-    use_tool_loop: bool = True
-
-
-@app.post("/claims/drafts/{draft_id}/agent-run/stream")
-async def stream_agent_run(draft_id: UUID, body: AgentRunInput) -> StreamingResponse:
-    draft = await run_in_threadpool(load_claim_draft, draft_id)
-    if draft.revision != body.revision:
-        raise DraftConflict("The draft changed. Reload before running the agent.")
-    runner = ExpenseClaimAgentRunner()
-
-    async def events():
-        try:
-            async for event in runner.stream_run(
-                draft, existing_inputs=body.inputs, use_tool_loop=body.use_tool_loop,
-            ):
-                yield json.dumps(event) + "\n"
-        except Exception as exc:
-            logging.getLogger(__name__).error("Agent run failed (%s)", type(exc).__name__)
-            yield json.dumps({"type": "error", "status": 500, "message": str(exc)}) + "\n"
-
-    return StreamingResponse(
-        events(),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
 
 
 class ExceptionDecisionInput(BaseModel):
@@ -437,8 +361,12 @@ class ExceptionDecisionInput(BaseModel):
 
 
 @app.post("/claims/drafts/{draft_id}/exception-decision")
-def record_exception_decision(draft_id: UUID, body: ExceptionDecisionInput) -> DraftResponse:
-    draft = load_claim_draft(draft_id)
+def record_exception_decision(
+    draft_id: UUID,
+    body: ExceptionDecisionInput,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> DraftResponse:
+    draft = _assert_draft_access(load_claim_draft(draft_id, user), user)
     if draft.revision != body.revision:
         raise DraftConflict("Reload the current draft before recording an exception decision.")
     messages = {
@@ -457,8 +385,8 @@ def record_exception_decision(draft_id: UUID, body: ExceptionDecisionInput) -> D
 
 
 @app.get("/claims/drafts/{draft_id}/receipt")
-def get_draft_receipt(draft_id: UUID) -> FileResponse:
-    draft = load_claim_draft(draft_id)
+def get_draft_receipt(draft_id: UUID, user: AuthenticatedUser = Depends(get_current_user)) -> FileResponse:
+    draft = _assert_draft_access(load_claim_draft(draft_id, user), user)
     path = RECEIPT_DIR / draft.receipt_id.hex
     try:
         with path.open("rb") as source:
@@ -469,11 +397,16 @@ def get_draft_receipt(draft_id: UUID) -> FileResponse:
 
 
 @app.post("/claims/drafts/{draft_id}/receipt")
-def replace_draft_receipt(draft_id: UUID, file: UploadFile, revision: Annotated[int, Form()]):
-    draft = load_claim_draft(draft_id)
+def replace_draft_receipt(
+    draft_id: UUID,
+    file: UploadFile,
+    revision: Annotated[int, Form()],
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    draft = _assert_draft_access(load_claim_draft(draft_id, user), user)
     if draft.revision != revision:
         raise DraftConflict("The draft changed. Reload before replacing its receipt.")
-    uploaded = receive_receipt(file)
+    uploaded = receive_receipt(file, user)
     receipt_id = UUID(uploaded["receipt_id"])
     try:
         pages = read_saved_receipt(receipt_id.hex)

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import asyncio
 import inspect
 import json
+import logging
 import time
 from typing import Any, TypeVar
 
@@ -100,6 +102,22 @@ def _to_gemini_tools(tools: list[dict[str, Any]], allowed_tools: set[str]) -> li
     return [genai_types.Tool(function_declarations=declarations)] if declarations else []
 
 
+def _clean_schema_for_tool(schema: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(schema)
+    cleaned.pop("title", None)
+    return cleaned
+
+
+def _parse_finish_json(raw: str, output_schema: type[Result]) -> Result | None:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").removeprefix("json").strip()
+    try:
+        return output_schema.model_validate_json(text)
+    except ValidationError:
+        return None
+
+
 async def _run_groq_tool_loop(
     *,
     api_key: str,
@@ -114,12 +132,22 @@ async def _run_groq_tool_loop(
     on_event: EventCallback | None,
 ) -> ToolAgentOutcome:
     openai_tools = _to_openai_tools(tools, allowed_tools)
-    schema_hint = json.dumps(output_schema.model_json_schema())
+    finish_tool_name = f"submit_{output_schema.__name__.lower()}"
+    finish_tool = {
+        "type": "function",
+        "function": {
+            "name": finish_tool_name,
+            "description": "Send the final structured response to the user when done calling tools.",
+            "parameters": _clean_schema_for_tool(output_schema.model_json_schema()),
+        },
+    }
+    request_tools = [*openai_tools, finish_tool]
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": (
-                f"{instruction}\nWhen ready to finish, respond with valid JSON matching this schema: {schema_hint}"
+                f"{instruction}\n"
+                f"When ready to give your final answer, call `{finish_tool_name}` with the final response."
             ),
         },
         {"role": "user", "content": json.dumps(context)},
@@ -131,11 +159,10 @@ async def _run_groq_tool_loop(
             payload: dict[str, Any] = {
                 "model": model,
                 "messages": messages,
-                "max_completion_tokens": 3000,
+                "tools": request_tools,
+                "tool_choice": "auto",
+                "max_completion_tokens": 1024,
             }
-            if openai_tools:
-                payload["tools"] = openai_tools
-                payload["tool_choice"] = "auto"
 
             try:
                 resp = await client.post(
@@ -146,6 +173,25 @@ async def _run_groq_tool_loop(
             except httpx.RequestError as exc:
                 raise VisionUnavailable(f"Groq tool agent unreachable: {exc}") from exc
 
+            if resp.status_code == 400:
+                err_body = resp.json().get("error", {}) if resp.headers.get("content-type", "").startswith("application/json") else {}
+                failed_gen = err_body.get("failed_generation") or ""
+                if isinstance(failed_gen, str) and failed_gen.strip():
+                    try:
+                        gen_obj = json.loads(failed_gen)
+                        args_obj = gen_obj.get("arguments") if isinstance(gen_obj, dict) else None
+                        if isinstance(args_obj, dict):
+                            return ToolAgentOutcome(
+                                output=output_schema.model_validate(args_obj),
+                                steps_used=step,
+                                model=model,
+                                traces=traces,
+                            )
+                    except (json.JSONDecodeError, ValidationError):
+                        pass
+                logging.getLogger(__name__).warning("Groq 400 during agent loop: %s", resp.text[:400])
+                raise VisionUnavailable(f"Groq returned HTTP 400 during agent loop: {err_body.get('message', '')}")
+
             if not resp.is_success:
                 raise VisionUnavailable(f"Groq returned HTTP {resp.status_code} during agent loop.")
 
@@ -154,15 +200,27 @@ async def _run_groq_tool_loop(
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 content = (msg.get("content") or "").strip()
-                if content.startswith("```"):
-                    content = content.strip("`").removeprefix("json").strip()
-                try:
-                    parsed = output_schema.model_validate_json(content)
-                except ValidationError as exc:
-                    raise VisionUnavailable("Agent returned invalid structured output.") from exc
-                return ToolAgentOutcome(output=parsed, steps_used=step, model=model, traces=traces)
+                parsed = _parse_finish_json(content, output_schema)
+                if parsed is not None:
+                    return ToolAgentOutcome(output=parsed, steps_used=step, model=model, traces=traces)
+                if content and "reply" in output_schema.model_fields:
+                    try:
+                        return ToolAgentOutcome(
+                            output=output_schema.model_validate({"reply": content}),
+                            steps_used=step,
+                            model=model,
+                            traces=traces,
+                        )
+                    except ValidationError:
+                        pass
+                raise VisionUnavailable("Agent returned invalid structured output.")
 
-            messages.append(msg)
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": tool_calls,
+            }
+            messages.append(assistant_msg)
             for call in tool_calls:
                 fn = call["function"]
                 tool_name = fn["name"]
@@ -170,6 +228,19 @@ async def _run_groq_tool_loop(
                     args = json.loads(fn.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                if tool_name == finish_tool_name:
+                    try:
+                        parsed = output_schema.model_validate(args)
+                        return ToolAgentOutcome(output=parsed, steps_used=step, model=model, traces=traces)
+                    except ValidationError as exc:
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call["id"],
+                                "content": json.dumps({"ok": False, "error": f"Invalid final response format: {exc}"}),
+                            }
+                        )
+                        continue
                 await _emit(on_event, {"type": "tool_call", "tool": tool_name, "message": f"Calling {tool_name}"})
                 t0 = time.perf_counter()
                 result_data, ok, err_code = await _invoke_tool(executor, tool_name, args, allowed_tools)
@@ -212,19 +283,30 @@ async def _run_gemini_tool_loop(
 
     try:
         with open_gemini_client() as (client, model):
+            active_model = model
             for step in range(1, max_steps + 1):
                 config_kwargs: dict[str, Any] = {}
                 if gemini_tools:
                     config_kwargs["tools"] = gemini_tools
-                response = client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=genai_types.GenerateContentConfig(**config_kwargs),
-                )
+                for attempt in range(2):
+                    try:
+                        response = client.models.generate_content(
+                            model=active_model,
+                            contents=contents,
+                            config=genai_types.GenerateContentConfig(**config_kwargs),
+                        )
+                        break
+                    except genai_errors.APIError as exc:
+                        if getattr(exc, "code", None) in (429, 503) and attempt == 0:
+                            if active_model == "gemini-3.1-flash-lite":
+                                active_model = "gemini-2.5-flash"
+                            await asyncio.sleep(0.5)
+                            continue
+                        raise
                 fn_calls = getattr(response, "function_calls", None) or []
                 if not fn_calls:
                     structured = client.models.generate_content(
-                        model=model,
+                        model=active_model,
                         contents=[*contents, response.text or "", "Produce the final structured JSON."],
                         config=genai_types.GenerateContentConfig(
                             response_mime_type="application/json",
@@ -232,7 +314,7 @@ async def _run_gemini_tool_loop(
                         ),
                     )
                     parsed = output_schema.model_validate_json(structured.text or "")
-                    return ToolAgentOutcome(output=parsed, steps_used=step, model=model, traces=traces)
+                    return ToolAgentOutcome(output=parsed, steps_used=step, model=active_model, traces=traces)
 
                 model_content = response.candidates[0].content
                 contents.append(model_content)
@@ -275,21 +357,37 @@ async def run_tool_agent(
     max_steps: int = 8,
     on_event: EventCallback | None = None,
 ) -> ToolAgentOutcome:
-    """Execute a bounded tool-calling agent loop with strict tool allowlisting."""
+    """Execute a bounded tool-calling agent loop with provider fallback on rate/availability errors."""
     api_key, model = groq_config()
     if api_key:
-        return await _run_groq_tool_loop(
-            api_key=api_key,
-            model=model,
-            instruction=instruction,
-            context=context,
-            tools=tools,
-            allowed_tools=allowed_tools,
-            executor=executor,
-            output_schema=output_schema,
-            max_steps=max_steps,
-            on_event=on_event,
-        )
+        try:
+            return await _run_groq_tool_loop(
+                api_key=api_key,
+                model=model,
+                instruction=instruction,
+                context=context,
+                tools=tools,
+                allowed_tools=allowed_tools,
+                executor=executor,
+                output_schema=output_schema,
+                max_steps=max_steps,
+                on_event=on_event,
+            )
+        except VisionUnavailable as groq_exc:
+            logging.getLogger(__name__).warning("Groq tool loop failed (%s); falling back to Gemini.", groq_exc)
+            try:
+                return await _run_gemini_tool_loop(
+                    instruction=instruction,
+                    context=context,
+                    tools=tools,
+                    allowed_tools=allowed_tools,
+                    executor=executor,
+                    output_schema=output_schema,
+                    max_steps=max_steps,
+                    on_event=on_event,
+                )
+            except VisionUnavailable:
+                raise groq_exc from None
     return await _run_gemini_tool_loop(
         instruction=instruction,
         context=context,
