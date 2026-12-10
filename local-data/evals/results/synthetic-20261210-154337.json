@@ -1,0 +1,60 @@
+{
+ "summary": {
+  "runs": 2,
+  "errors": [
+   "mismatch-pdf",
+   "mismatch-png"
+  ],
+  "outcome": null,
+  "false_passes": [],
+  "missed_attacks": [],
+  "false_alarms": [],
+  "agent_success": null,
+  "agent_called_duplicate_check": null,
+  "unstable_cases": [],
+  "stages": {},
+  "average_seconds": null,
+  "model_calls_gemini": 0,
+  "gates": {
+   "no claim wrongly passed": true,
+   "correct decision at least 90%": false,
+   "every case ran": false
+  }
+ },
+ "results": [
+  {
+   "id": "mismatch-pdf",
+   "round": 1,
+   "file_type": "pdf",
+   "expected": {
+    "outcome": "fix",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1003",
+    "vendor": "Test Stationery Shop",
+    "amount": "2500",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "error": "HTTPException: 503: Gemini could not return a valid receipt result. Try again later."
+  },
+  {
+   "id": "mismatch-png",
+   "round": 1,
+   "file_type": "png",
+   "expected": {
+    "outcome": "fix",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1009",
+    "vendor": "Test Stationery Shop",
+    "amount": "2500",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "error": "HTTPException: 503: Gemini could not return a valid receipt result. Try again later."
+  }
+ ]
+}

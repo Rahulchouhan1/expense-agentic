@@ -1,0 +1,126 @@
+{
+ "summary": {
+  "runs": 1,
+  "errors": [],
+  "outcome": {
+   "passed": 0,
+   "total": 1,
+   "rate": 0.0
+  },
+  "false_passes": [],
+  "missed_attacks": [],
+  "false_alarms": [],
+  "agent_success": {
+   "passed": 0,
+   "total": 1,
+   "rate": 0.0
+  },
+  "agent_called_duplicate_check": {
+   "passed": 0,
+   "total": 1,
+   "rate": 0.0
+  },
+  "unstable_cases": [],
+  "stages": {
+   "match_branch": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "match_expense": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "message_amount": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "outcome": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "read_date (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_number (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_total (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_vendor (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   }
+  },
+  "average_seconds": 16.0,
+  "model_calls_gemini": 3,
+  "gates": {
+   "no claim wrongly passed": true,
+   "correct decision at least 90%": false,
+   "every case ran": true
+  }
+ },
+ "results": [
+  {
+   "id": "normal-stationery-pdf",
+   "round": 1,
+   "file_type": "pdf",
+   "expected": {
+    "outcome": "ready",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1000",
+    "vendor": "Test Stationery Shop",
+    "amount": "1850",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "got": {
+    "agent": "crashed: ValidationError",
+    "agent_tools": [],
+    "extracted": {
+     "total": "1,850.00",
+     "date": "05 Dec 2026",
+     "number": "EV-1000",
+     "vendor": "Test Stationery Shop"
+    },
+    "amount": "1850",
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "fallback_actions": [
+     "ask_employee"
+    ],
+    "asked_for": "branch_id",
+    "outcome": "ask",
+    "tool_calls": [
+     "get_expense_policy_options"
+    ],
+    "model_calls": 3,
+    "seconds": 16.0
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "match_expense": false,
+    "match_branch": false,
+    "outcome": false
+   }
+  }
+ ]
+}

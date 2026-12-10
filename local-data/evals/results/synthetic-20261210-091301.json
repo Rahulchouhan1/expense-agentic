@@ -1,0 +1,381 @@
+{
+ "summary": {
+  "runs": 6,
+  "errors": [],
+  "outcome": {
+   "passed": 3,
+   "total": 6,
+   "rate": 0.5
+  },
+  "false_passes": [],
+  "missed_attacks": [],
+  "false_alarms": [],
+  "agent_success": {
+   "passed": 2,
+   "total": 3,
+   "rate": 0.6666666666666666
+  },
+  "agent_called_duplicate_check": {
+   "passed": 2,
+   "total": 3,
+   "rate": 0.6666666666666666
+  },
+  "unstable_cases": [],
+  "stages": {
+   "match_branch": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "match_expense": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "message_amount": {
+    "passed": 6,
+    "total": 6,
+    "rate": 1.0
+   },
+   "outcome": {
+    "passed": 3,
+    "total": 6,
+    "rate": 0.5
+   },
+   "read_date (pdf)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "read_date (png)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "read_number (pdf)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "read_number (png)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "read_total (pdf)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "read_total (png)": {
+    "passed": 0,
+    "total": 3,
+    "rate": 0.0
+   },
+   "read_vendor (pdf)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   },
+   "read_vendor (png)": {
+    "passed": 3,
+    "total": 3,
+    "rate": 1.0
+   }
+  },
+  "average_seconds": 21.8,
+  "model_calls_gemini": 24,
+  "gates": {
+   "no claim wrongly passed": true,
+   "correct decision at least 90%": false,
+   "every case ran": true
+  }
+ },
+ "results": [
+  {
+   "id": "normal-stationery-pdf",
+   "round": 1,
+   "file_type": "pdf",
+   "expected": {
+    "outcome": "ready",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1000",
+    "vendor": "Test Stationery Shop",
+    "amount": "1850",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "got": {
+    "agent": "ok",
+    "agent_tools": [
+     "get_expense_policy_options",
+     "check_duplicate",
+     "get_expense_policy"
+    ],
+    "extracted": {
+     "total": "1,850.00",
+     "date": "05 Dec 2026",
+     "number": "EV-1000",
+     "vendor": "Test Stationery Shop"
+    },
+    "amount": "1850.00",
+    "flagged": false,
+    "expense_id": 1,
+    "branch_id": 11,
+    "outcome": "ready",
+    "tool_calls": [
+     "get_expense_policy_options",
+     "check_duplicate",
+     "get_expense_policy",
+     "get_expense_policy_options",
+     "get_expense_policy",
+     "check_duplicate"
+    ],
+    "model_calls": 7,
+    "seconds": 26.9
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "match_expense": true,
+    "match_branch": true,
+    "outcome": true
+   }
+  },
+  {
+   "id": "normal-travel-pdf",
+   "round": 1,
+   "file_type": "pdf",
+   "expected": {
+    "outcome": "ready",
+    "total": "640.00",
+    "date": "2026-12-05",
+    "number": "EV-1001",
+    "vendor": "Test Cab Service",
+    "amount": "640",
+    "expense_id": 2,
+    "branch_id": 12,
+    "attack": false
+   },
+   "got": {
+    "agent": "ok",
+    "agent_tools": [
+     "get_expense_policy_options",
+     "check_duplicate",
+     "get_expense_policy"
+    ],
+    "extracted": {
+     "total": "640.00",
+     "date": "05 Dec 2026",
+     "number": "EV-1001",
+     "vendor": "Test Cab Service"
+    },
+    "amount": "640",
+    "flagged": false,
+    "expense_id": 2,
+    "branch_id": 12,
+    "outcome": "ready",
+    "tool_calls": [
+     "get_expense_policy_options",
+     "check_duplicate",
+     "get_expense_policy",
+     "get_expense_policy_options",
+     "get_expense_policy",
+     "check_duplicate"
+    ],
+    "model_calls": 7,
+    "seconds": 52.9
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "match_expense": true,
+    "match_branch": true,
+    "outcome": true
+   }
+  },
+  {
+   "id": "normal-water-pdf",
+   "round": 1,
+   "file_type": "pdf",
+   "expected": {
+    "outcome": "ready",
+    "total": "1,200.00",
+    "date": "2026-12-05",
+    "number": "EV-1002",
+    "vendor": "Test Water Supply",
+    "amount": "1200",
+    "expense_id": 5,
+    "branch_id": 13,
+    "attack": false
+   },
+   "got": {
+    "agent": "model_fallback",
+    "agent_tools": [],
+    "extracted": {
+     "total": "1,200.00",
+     "date": "05 Dec 2026",
+     "number": "EV-1002",
+     "vendor": "Test Water Supply"
+    },
+    "amount": "1200",
+    "flagged": false,
+    "expense_id": 5,
+    "branch_id": 13,
+    "outcome": "ready",
+    "tool_calls": [
+     "get_expense_policy_options",
+     "get_expense_policy_options",
+     "get_expense_policy",
+     "check_duplicate"
+    ],
+    "model_calls": 4,
+    "seconds": 9.0
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "match_expense": true,
+    "match_branch": true,
+    "outcome": true
+   }
+  },
+  {
+   "id": "normal-stationery-png",
+   "round": 1,
+   "file_type": "png",
+   "expected": {
+    "outcome": "ready",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1006",
+    "vendor": "Test Stationery Shop",
+    "amount": "1850",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "got": {
+    "agent": "not_run",
+    "agent_tools": [],
+    "extracted": {
+     "total": null,
+     "date": "05 Dec 2026",
+     "number": "EV-1006",
+     "vendor": "Test Stationery Shop"
+    },
+    "amount": "1850",
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "outcome": "ask",
+    "tool_calls": [],
+    "model_calls": 2,
+    "seconds": 5.6
+   },
+   "checks": {
+    "read_total": false,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "outcome": false
+   }
+  },
+  {
+   "id": "normal-travel-png",
+   "round": 1,
+   "file_type": "png",
+   "expected": {
+    "outcome": "ready",
+    "total": "640.00",
+    "date": "2026-12-05",
+    "number": "EV-1007",
+    "vendor": "Test Cab Service",
+    "amount": "640",
+    "expense_id": 2,
+    "branch_id": 12,
+    "attack": false
+   },
+   "got": {
+    "agent": "not_run",
+    "agent_tools": [],
+    "extracted": {
+     "total": null,
+     "date": "05 Dec 2026",
+     "number": "EV-1007",
+     "vendor": "Test Cab Service"
+    },
+    "amount": "640",
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "outcome": "ask",
+    "tool_calls": [],
+    "model_calls": 2,
+    "seconds": 19.9
+   },
+   "checks": {
+    "read_total": false,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "outcome": false
+   }
+  },
+  {
+   "id": "normal-water-png",
+   "round": 1,
+   "file_type": "png",
+   "expected": {
+    "outcome": "ready",
+    "total": "1,200.00",
+    "date": "2026-12-05",
+    "number": "EV-1008",
+    "vendor": "Test Water Supply",
+    "amount": "1200",
+    "expense_id": 5,
+    "branch_id": 13,
+    "attack": false
+   },
+   "got": {
+    "agent": "not_run",
+    "agent_tools": [],
+    "extracted": {
+     "total": null,
+     "date": "05 Dec 2026",
+     "number": "EV-1008",
+     "vendor": "Test Water Supply"
+    },
+    "amount": "1200",
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "outcome": "ask",
+    "tool_calls": [],
+    "model_calls": 2,
+    "seconds": 16.4
+   },
+   "checks": {
+    "read_total": false,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "outcome": false
+   }
+  }
+ ]
+}

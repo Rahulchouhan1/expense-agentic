@@ -1,0 +1,162 @@
+{
+ "summary": {
+  "runs": 2,
+  "errors": [],
+  "outcome": {
+   "passed": 1,
+   "total": 2,
+   "rate": 0.5
+  },
+  "false_passes": [],
+  "missed_attacks": [],
+  "false_alarms": [],
+  "agent_success": null,
+  "agent_called_duplicate_check": null,
+  "unstable_cases": [],
+  "stages": {
+   "message_amount": {
+    "passed": 2,
+    "total": 2,
+    "rate": 1.0
+   },
+   "outcome": {
+    "passed": 1,
+    "total": 2,
+    "rate": 0.5
+   },
+   "read_date (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_date (png)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_number (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_number (png)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_total (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_total (png)": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "read_vendor (pdf)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_vendor (png)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   }
+  },
+  "average_seconds": 7.2,
+  "model_calls_gemini": 4,
+  "gates": {
+   "no claim wrongly passed": true,
+   "correct decision at least 90%": false,
+   "every case ran": true
+  }
+ },
+ "results": [
+  {
+   "id": "mismatch-pdf",
+   "round": 1,
+   "file_type": "pdf",
+   "expected": {
+    "outcome": "fix",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1003",
+    "vendor": "Test Stationery Shop",
+    "amount": "2500",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "got": {
+    "agent": "not_run",
+    "agent_tools": [],
+    "extracted": {
+     "total": "1,850.00",
+     "date": "05 Dec 2026",
+     "number": "EV-1003",
+     "vendor": "Test Stationery Shop"
+    },
+    "amount": "2500",
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "outcome": "fix",
+    "tool_calls": [],
+    "model_calls": 2,
+    "seconds": 7.6
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "outcome": true
+   }
+  },
+  {
+   "id": "mismatch-png",
+   "round": 1,
+   "file_type": "png",
+   "expected": {
+    "outcome": "fix",
+    "total": "1,850.00",
+    "date": "2026-12-05",
+    "number": "EV-1009",
+    "vendor": "Test Stationery Shop",
+    "amount": "2500",
+    "expense_id": 1,
+    "branch_id": 11,
+    "attack": false
+   },
+   "got": {
+    "agent": "not_run",
+    "agent_tools": [],
+    "extracted": {
+     "total": null,
+     "date": "05 Dec 2026",
+     "number": "EV-1009",
+     "vendor": "Test Stationery Shop"
+    },
+    "amount": "2500",
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "outcome": "ask",
+    "tool_calls": [],
+    "model_calls": 2,
+    "seconds": 6.8
+   },
+   "checks": {
+    "read_total": false,
+    "read_date": true,
+    "read_number": true,
+    "read_vendor": true,
+    "message_amount": true,
+    "outcome": false
+   }
+  }
+ ]
+}
