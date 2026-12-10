@@ -12,19 +12,8 @@ from apps.api.flow_debug import pause_flow
 from apps.api.database import connect
 from apps.api.receipt_review import AmountCheck, ClaimDetails, review_receipt
 from packages.documents.voucher import PageReceipt
-from packages.llm.claim_messages import ClaimChanges
 
 EmployeeMessage = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
-
-
-class StartDraft(BaseModel):
-    receipt_id: UUID
-    message: EmployeeMessage
-
-
-class ReplyToDraft(BaseModel):
-    revision: Annotated[int, Field(ge=1)]
-    message: EmployeeMessage
 
 
 class DraftMessage(BaseModel):
@@ -40,6 +29,9 @@ class DraftState(BaseModel):
     claimed_paise: int | None = None
     category: str | None = None
     description: str = ""
+    user_id: int | None = None
+    created_by: str | None = None
+    branch_id: int | None = None
     pages: list[PageReceipt]
 
 
@@ -100,11 +92,6 @@ def read_messages(db: Connection[DictRow], draft_id: UUID) -> list[DraftMessage]
     return [DraftMessage.model_validate(row) for row in rows]
 
 
-def record_turn(db: Connection[DictRow], draft: DraftState, message: str) -> None:
-    _, answer, _ = evaluate(draft)
-    save_turn(db, draft, message, answer)
-
-
 def save_turn(db: Connection[DictRow], draft: DraftState, message: str, answer: str) -> None:
     db.execute(
         """
@@ -137,53 +124,20 @@ def get_draft(draft_id: UUID) -> DraftResponse | None:
         return draft_response(state, read_messages(db, state.id))
 
 
-def create_draft(request: StartDraft, changes: ClaimChanges, pages: list[PageReceipt]) -> DraftResponse:
+def list_user_drafts(user_id: int, limit: int = 12) -> list[dict]:
     with connect() as db:
-        row = db.execute(
+        rows = db.execute(
             """
-            INSERT INTO expense_claim_drafts
-                (id, receipt_id, claimed_paise, category, description, pages)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (receipt_id) DO NOTHING
-            RETURNING *
+            SELECT id, receipt_id, claimed_paise, category, description, revision, branch_id, updated_at
+            FROM expense_claim_drafts
+            WHERE user_id = %s
+            ORDER BY updated_at DESC
+            LIMIT %s
             """,
-            (
-                uuid4(), request.receipt_id, changes.claimed_paise, changes.category,
-                changes.description or "", Jsonb([page.model_dump(mode="json") for page in pages]),
-            ),
-        ).fetchone()
-        if row is None:
-            existing = db.execute(
-                "SELECT * FROM expense_claim_drafts WHERE receipt_id = %s FOR SHARE",
-                (request.receipt_id,),
-            ).fetchone()
-            state = DraftState.model_validate(existing)
-        else:
-            state = DraftState.model_validate(row)
-            record_turn(db, state, request.message)
-        return draft_response(state, read_messages(db, state.id))
+            (user_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
-
-def update_draft(draft: DraftResponse, request: ReplyToDraft, changes: ClaimChanges) -> DraftResponse:
-    with connect() as db:
-        row = db.execute(
-            """
-            UPDATE expense_claim_drafts SET
-                claimed_paise = COALESCE(%s, claimed_paise),
-                category = COALESCE(%s, category),
-                description = COALESCE(%s, description),
-                revision = revision + 1,
-                updated_at = now()
-            WHERE id = %s AND revision = %s
-            RETURNING *
-            """,
-            (changes.claimed_paise, changes.category, changes.description, draft.id, request.revision),
-        ).fetchone()
-        if row is None:
-            raise DraftConflict("The draft changed in another request. Reload it and check the latest reply.")
-        state = DraftState.model_validate(row)
-        record_turn(db, state, request.message)
-        return draft_response(state, read_messages(db, state.id))
 
 def confirm_review(draft_id: UUID, revision: int, summary: str, policy_inputs: dict,
                    *, action: str = "Confirm draft") -> DraftResponse:

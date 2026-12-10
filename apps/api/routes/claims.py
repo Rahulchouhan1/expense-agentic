@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import hmac
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, StrictInt
 from sqlalchemy.orm import Session
 
+from apps.api.config import get_settings
 from apps.api.db import get_db
 from apps.api.schemas.claims import (
     ClaimResponse,
@@ -21,7 +23,17 @@ from apps.api.services.claim_service import (
 )
 from packages.domain.rules import ClaimEvidence, preview
 
-router = APIRouter(prefix="/claims", tags=["claims"])
+def verify_internal_token(
+    x_internal_token: str | None = Header(default=None, alias="X-Internal-Token"),
+) -> None:
+    secret = get_settings().INTERNAL_API_SECRET
+    if secret and secret.get_secret_value().strip():
+        expected = secret.get_secret_value().strip()
+        if not x_internal_token or not hmac.compare_digest(x_internal_token, expected):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal service token.")
+
+
+router = APIRouter(prefix="/claims", tags=["claims"], dependencies=[Depends(verify_internal_token)])
 
 
 class PreviewRequest(BaseModel):

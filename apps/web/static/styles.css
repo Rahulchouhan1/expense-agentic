@@ -458,6 +458,39 @@ button { cursor: pointer; border: 0; background: none; }
   line-height: 1.55;
   font-size: .93rem;
 }
+.message-body {
+  display: grid;
+  gap: 8px;
+  font-size: .93rem;
+  line-height: 1.55;
+}
+.message-body p {
+  white-space: normal;
+}
+.message-body .msg-heading {
+  margin-top: 2px;
+}
+.message-body ul,
+.message-body ol {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+}
+.message-body li {
+  line-height: 1.5;
+}
+.message-body strong {
+  font-weight: 650;
+}
+.message-body code {
+  font-family: var(--font-mono);
+  font-size: .85em;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
 
 /* Codex / Claude style collapsible tool & reasoning trace */
 .agent-trace {
@@ -976,3 +1009,113 @@ button { cursor: pointer; border: 0; background: none; }
   .prompt-chips { grid-template-columns: 1fr; }
   .composer-hint { display: none; }
 }
+
+/* Login screen & sidebar user profile */
+.auth-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg-canvas);
+}
+.auth-card {
+  width: min(400px, 100%);
+  padding: 28px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-composer);
+  display: grid;
+  gap: 20px;
+}
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.auth-brand h1 { margin: 0; font-size: 1.15rem; font-weight: 700; }
+.auth-brand p { margin: 2px 0 0; font-size: .82rem; color: var(--ink-muted); }
+.auth-form { display: grid; gap: 14px; }
+.auth-submit { width: 100%; margin-left: 0; padding: 10px 16px; }
+.auth-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--err-bg);
+  color: var(--err);
+  font-size: .8rem;
+  font-weight: 550;
+}
+
+.user-card {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.user-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.user-card-top strong {
+  font-size: .82rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-meta {
+  font-size: .72rem;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.user-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: .75rem;
+  min-width: 0;
+}
+.user-branch-label { color: var(--ink-muted); font-weight: 600; flex-shrink: 0; }
+.user-branch-pill {
+  flex: 1;
+  min-width: 0;
+  font-size: .74rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-branch-select {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  font-size: .74rem;
+}
+.temp-pw-note {
+  margin: 0;
+  font-size: .71rem;
+  color: var(--warn);
+  background: var(--warn-bg);
+  padding: 4px 7px;
+  border-radius: 6px;
+}
+.logout-btn { width: 100%; text-align: center; }

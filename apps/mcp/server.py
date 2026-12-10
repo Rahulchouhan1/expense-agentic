@@ -28,7 +28,6 @@ from apps.mcp.schemas import (
     ExpensePolicyResult,
     PolicyOptions,
 )
-from packages.domain.rules import REQUIRED_DOCUMENTS
 
 
 _CLIENTS_BY_LOOP: dict[int, BackendAPIClient] = {}
@@ -63,7 +62,7 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
         return json.dumps(
             {
                 "max_bill_age_days": 45,
-                "required_documents": sorted(REQUIRED_DOCUMENTS),
+                "required_documents": "determined dynamically by expense policy (at least one supporting bill/document required)",
                 "amount_reconciliation": "bill_amount must equal the sum of line_item_amount values",
                 "positive_amounts_required": True,
             },

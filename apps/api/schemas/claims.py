@@ -26,9 +26,9 @@ class AttachmentInput(BaseModel):
     cancel_cheque: str | None = Field(default=None, description="Optional cancelled cheque file key")
 
     def present_document_names(self) -> frozenset[str]:
-        """Return set of required document names that have non-empty file keys."""
+        """Return set of attached document names that have non-empty file keys."""
         names = []
-        for doc in ("voucher", "conveyance_statement", "expense_summary"):
+        for doc in ("bill", "voucher", "conveyance_statement", "expense_summary", "erf_form_file", "cancel_cheque"):
             val = getattr(self, doc)
             if val and val.strip():
                 names.append(doc)

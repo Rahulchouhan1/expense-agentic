@@ -9,7 +9,31 @@
   <script src="/receipt-ui/policy.js" defer></script>
 </head>
 <body>
-  <div class="app-shell" id="app-shell">
+  <section class="auth-screen" id="auth-screen" aria-label="Sign in" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-icon" aria-hidden="true">₹</span>
+        <div>
+          <h1>Expense Agent</h1>
+          <p>Sign in with your Opera account</p>
+        </div>
+      </div>
+      <form id="login-form" class="auth-form">
+        <div class="form-field">
+          <label for="login-username">Username or unique email</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" required placeholder="e.g. hub.incharge">
+        </div>
+        <div class="form-field">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="Enter password">
+        </div>
+        <p id="login-error" class="auth-error" role="alert" hidden></p>
+        <button type="submit" id="login-submit" class="send-btn auth-submit">Sign in</button>
+      </form>
+    </div>
+  </section>
+
+  <div class="app-shell" id="app-shell" hidden>
     <aside class="sidebar" id="sidebar" aria-label="Agent sessions and pipeline">
       <div class="sidebar-header">
         <div class="brand">
@@ -34,6 +58,20 @@
       </div>
 
       <div class="sidebar-footer">
+        <div class="user-card" id="user-card" hidden>
+          <div class="user-card-top">
+            <strong id="user-full-name">Employee</strong>
+            <span class="mono-badge" id="user-role-badge">role</span>
+          </div>
+          <div class="user-meta" id="user-meta"></div>
+          <div class="user-branch-row" id="user-branch-row">
+            <span class="user-branch-label">Branch:</span>
+            <span class="user-branch-pill" id="user-branch-pill" hidden></span>
+            <select id="active-branch-select" class="user-branch-select" aria-label="Active branch" hidden></select>
+          </div>
+          <p id="temp-password-note" class="temp-pw-note" hidden>Temporary password active. Update it in Opera IAM.</p>
+          <button type="button" class="ghost-btn logout-btn" id="logout-btn">Sign out</button>
+        </div>
         <button type="button" class="ghost-btn" id="change-mode">Enter details manually</button>
         <button type="button" class="ghost-btn" id="theme-toggle" aria-label="Toggle color theme">Dark mode</button>
       </div>

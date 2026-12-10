@@ -9,7 +9,7 @@ from apps.api.claim_drafts import DraftConflict, DraftResponse
 from apps.api.repositories.policy_repo import fiscal_year_for
 from apps.mcp.schemas import DuplicateCheckResult, ExpensePolicyResult, PolicyOptions
 from apps.worker.mcp_client import ExpenseMCPClient
-from packages.domain.rules import REQUIRED_DOCUMENTS, amount_findings
+from packages.domain.rules import amount_findings
 
 
 class PolicyUnavailable(RuntimeError):
@@ -55,6 +55,7 @@ class PolicyReview(BaseModel):
     status: Literal["passed", "needs_correction", "pending", "escalated"]
     message: str
     vendor_required: bool = False
+    correction_field: Literal["confirmed_vendor", "receipt_date", "amount"] | None = None
     findings: list[str] = Field(default_factory=list)
     missing_documents: list[str] = Field(default_factory=list)
     escalation_reason: str | None = None
@@ -107,7 +108,12 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
     today_utc = datetime.now(timezone.utc).date()
     bill_age_days = (today_utc - body.receipt_date).days
     findings: list[str] = []
-    if bill_age_days < 0 or bill_age_days > 45:
+    date_invalid = bill_age_days < 0 or bill_age_days > 45
+    if bill_age_days < 0:
+        findings.append(
+            f"Bill date {body.receipt_date.isoformat()} cannot be in the future (today is {today_utc.isoformat()})."
+        )
+    elif bill_age_days > 45:
         findings.append("Provide a bill dated within the last 45 days.")
     if draft.amount_check and draft.amount_check.receipt_paise is not None:
         findings.extend(amount_findings(draft.claimed_paise, draft.amount_check.receipt_paise))
@@ -117,6 +123,7 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
             expense_name=expense.name,
             expense_group=policy.expense_category,
             vendor_required=policy.is_vendor_required,
+            correction_field="receipt_date" if date_invalid else "amount",
             findings=findings,
             message=findings[0],
         )
@@ -125,6 +132,7 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
     if policy.is_vendor_required and not body.confirmed_vendor and len(names) != 1:
         return PolicyReview(
             status="needs_correction", vendor_required=True,
+            correction_field="confirmed_vendor",
             expense_name=expense.name, expense_group=policy.expense_category,
             message="This expense type requires a vendor. Confirm the vendor from the receipt.",
         )
@@ -155,15 +163,6 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
         escalation_reason = "budget_exceeded"
         summary_message = budget.message
 
-    missing_docs = sorted(
-        doc for doc in REQUIRED_DOCUMENTS
-        if not any(
-            getattr(page, "additional_fields", None)
-            and any(doc.replace("_", " ") in f.label.casefold() or doc in f.value.casefold() for f in page.additional_fields)
-            for page in draft.pages
-        )
-    )
-
     pause_flow("policy_result")
     return PolicyReview(
         status=review_status,
@@ -172,7 +171,7 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
         expense_group=policy.expense_category,
         budget=budget,
         vendor_required=policy.is_vendor_required,
-        missing_documents=missing_docs,
+        missing_documents=[],
         escalation_reason=escalation_reason,
         budget_exception_role_id=policy.budget_exception_role_id,
         message=summary_message,

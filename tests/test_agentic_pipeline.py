@@ -7,11 +7,12 @@ from uuid import uuid4
 
 from PIL import Image
 
+from apps.api.agent_turn import AgentTurnRequest, _ALLOWED_TOOL_NAMES, stream_agent_turn
+from apps.api.auth import AuthenticatedUser, BranchSummary
 from apps.api.claim_drafts import DraftMessage, DraftState, draft_response
 from apps.api.policy_review import PolicyInput, check_policy
 from apps.mcp.observability import log_tool_audit
 from apps.mcp.schemas import DuplicateCheckResult, ExpensePolicyResult, PolicyOptions
-from apps.worker.agent_runner import ExpenseClaimAgentRunner, READ_ONLY_INVESTIGATION_TOOLS
 from packages.documents.reflection import is_ambiguous_date, reflect_and_retry, verify_page_grounding
 from packages.documents.triage import (
     classify_document_role,
@@ -84,7 +85,7 @@ class AgenticPipelineTests(unittest.TestCase):
         async def exec_fn(name, args):
             return {"ok": True}
 
-        data, ok, err = asyncio.run(_invoke_tool(exec_fn, "create_claim", {}, set(READ_ONLY_INVESTIGATION_TOOLS)))
+        data, ok, err = asyncio.run(_invoke_tool(exec_fn, "create_claim", {}, set(_ALLOWED_TOOL_NAMES)))
         self.assertFalse(ok)
         self.assertEqual(err, "forbidden_tool")
         self.assertIn("forbidden", data["error"])
@@ -126,6 +127,7 @@ class AgenticPipelineTests(unittest.TestCase):
             old_date = date.today() - timedelta(days=50)
             expired_res = asyncio.run(check_policy(draft, PolicyInput(revision=1, expense_id=1, branch_id=2, receipt_date=old_date)))
             self.assertEqual(expired_res.status, "needs_correction")
+            self.assertEqual(expired_res.correction_field, "receipt_date")
             self.assertIn("45 days", expired_res.message)
 
             fresh_date = date.today() - timedelta(days=2)
@@ -134,7 +136,7 @@ class AgenticPipelineTests(unittest.TestCase):
             self.assertEqual(over_budget_res.escalation_reason, "budget_exceeded")
             self.assertEqual(over_budget_res.budget.status, "exception_required")
 
-    def test_agent_runner_escalates_prompt_injection(self) -> None:
+    def test_agent_turn_escalates_prompt_injection(self) -> None:
         page = PageReceipt(
             page_number=1,
             source="gemini",
@@ -145,17 +147,29 @@ class AgenticPipelineTests(unittest.TestCase):
             ),
         )
         draft = draft_response(
-            DraftState(id=uuid4(), receipt_id=uuid4(), claimed_paise=185000, category="Travel", pages=[page]),
+            DraftState(id=uuid4(), receipt_id=uuid4(), claimed_paise=185000, category="Travel", user_id=7, pages=[page]),
             [DraftMessage(revision=1, role="employee", content="Raise travel expense for 1850")],
+        )
+        user = AuthenticatedUser(
+            user_id=7,
+            user_name="hub.blr",
+            full_name="Asha Rao",
+            role_name="hub_incharge",
+            roles=["hub_incharge"],
+            branches=[BranchSummary(id=105, name="BLR Central")],
+            default_branch_id=105,
+            branch_scope="single",
         )
 
         async def collect():
-            runner = ExpenseClaimAgentRunner(persist_checkpoints=False)
-            return [ev async for ev in runner.stream_run(draft, use_tool_loop=False)]
+            req = AgentTurnRequest(draft_id=draft.id, revision=1, message="Please check policy")
+            with patch("apps.api.agent_turn.get_draft", return_value=draft), \
+                 patch("apps.api.agent_turn._load_thread_state", return_value=({"branch_id": 105}, [])):
+                return [ev async for ev in stream_agent_turn(req, user, mcp_pool=MagicMock())]
 
         events = asyncio.run(collect())
-        final = next(ev["agent_run"] for ev in events if ev["type"] == "result")
-        self.assertEqual(final["status"], "escalated_human_review")
+        final = next(ev["turn"] for ev in events if ev["type"] == "result")
+        self.assertEqual(final["session_status"], "escalated")
         self.assertEqual(final["escalation_reason"], "prompt_injection_suspected")
 
     def test_audit_log_is_hash_chained(self) -> None:
