@@ -804,53 +804,53 @@ function addActivity(message) {
   return activeTrace.el;
 }
 
-async function streamUnifiedTurn(payload) {
-  const response = await fetch("/agent/turn/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    if (response.status === 401) showLoginScreen("Your session expired. Please sign in again.");
-    const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status}).`);
-  }
-  if (!response.body) throw new Error("The agent stream is unavailable.");
+async function streamUnifiedTurn(payload) { // Send one chat turn to the agent and read its streamed reply
+  const response = await fetch("/agent/turn/stream", { // API call to the agent endpoint
+    method: "POST", // Use POST
+    headers: { "Content-Type": "application/json" }, // Tell the server the body is JSON
+    body: JSON.stringify(payload), // Convert the payload object to a JSON string
+  }); // End of request
+  if (!response.ok) { // If the server returned an error status...
+    if (response.status === 401) showLoginScreen("Your session expired. Please sign in again."); // ...on 401 (not logged in), show the login screen
+    const body = await response.json().catch(() => null); // ...try to read the error body
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status}).`); // ...throw the server's message, or a generic HTTP one
+  } // End of error-status check
+  if (!response.body) throw new Error("The agent stream is unavailable."); // Stop if there is no stream to read
 
-  beginTrace("Agent thinking & tools");
-  let pending = "";
-  try {
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-      pending += chunk;
-      const lines = pending.split("\n");
-      pending = lines.pop();
-      for (const line of lines) {
-        if (!line) continue;
-        const event = JSON.parse(line);
-        if (event.type === "plan") renderAgentPlan(event.steps, event.title || "Agent plan");
-        if (event.type === "thought") addTraceStep(event.message, "agent.plan");
-        if (event.type === "tool_call") addTraceStep(event.message || `Calling ${event.tool}`, event.tool || "tool");
-        if (event.type === "tool_result") addTraceStep(event.message || `${event.tool} completed`, event.tool ? `${event.tool}:done` : "tool.result");
-        if (event.type === "reflection") addTraceStep(event.message, "guardrail.reflect");
-        if (event.type === "result") {
-          endTrace("done", event.turn?.needs_receipt ? "Receipt needed" : "Turn complete");
-          return event.turn;
-        }
-        if (event.type === "error") {
-          addTraceStep(event.message, "error");
-          endTrace("error", "Step failed");
-          const error = new Error(event.message);
-          error.status = event.status;
-          throw error;
-        }
-      }
-    }
-    throw new Error("The connection ended before the agent replied. Try again.");
-  } catch (err) {
-    if (activeTrace) endTrace("error", "Stream interrupted");
-    throw err;
-  }
-}
+  beginTrace("Agent thinking & tools"); // Start the activity trace in the chat
+  let pending = ""; // Holds text that isn't a complete line yet
+  try { // Start reading; errors jump to catch
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) { // Read the response chunk by chunk, decoded as text
+      pending += chunk; // Add the new chunk to the buffer
+      const lines = pending.split("\n"); // Split the buffer into lines (one JSON event per line)
+      pending = lines.pop(); // Keep the last, possibly incomplete, line for next time
+      for (const line of lines) { // Handle each complete line
+        if (!line) continue; // Skip empty lines
+        const event = JSON.parse(line); // Parse the line into an event object
+        if (event.type === "plan") renderAgentPlan(event.steps, event.title || "Agent plan"); // "plan": show the agent's planned steps
+        if (event.type === "thought") addTraceStep(event.message, "agent.plan"); // "thought": add it to the trace
+        if (event.type === "tool_call") addTraceStep(event.message || `Calling ${event.tool}`, event.tool || "tool"); // "tool_call": show which tool is being called
+        if (event.type === "tool_result") addTraceStep(event.message || `${event.tool} completed`, event.tool ? `${event.tool}:done` : "tool.result"); // "tool_result": show that the tool finished
+        if (event.type === "reflection") addTraceStep(event.message, "guardrail.reflect"); // "reflection": show a guardrail warning
+        if (event.type === "result") { // "result": the final answer
+          endTrace("done", event.turn?.needs_receipt ? "Receipt needed" : "Turn complete"); // Mark the trace as done
+          return event.turn; // Return the answer to the submit handler
+        } // End of result case
+        if (event.type === "error") { // "error": the server failed mid-stream
+          addTraceStep(event.message, "error"); // Show the error in the trace
+          endTrace("error", "Step failed"); // Mark the trace as failed
+          const error = new Error(event.message); // Create an Error object
+          error.status = event.status; // Attach the status code (e.g. 409)
+          throw error; // Throw it to the catch below
+        } // End of error case
+      } // End of line loop
+    } // End of chunk loop
+    throw new Error("The connection ended before the agent replied. Try again."); // Stream ended without a result or error
+  } catch (err) { // Handle any failure while reading
+    if (activeTrace) endTrace("error", "Stream interrupted"); // Close the trace if it is still open
+    throw err; // Pass the error on to the caller
+  } // End of try/catch
+} // End of function
 
 function setAttachmentChip(label) {
   if (!label) {
@@ -1087,79 +1087,79 @@ if (composerDropzone) {
   });
 }
 
-conversationForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const message = messageInput.value.trim();
-  if (expenseFlowDebug) debugger; // Inspect the employee message.
-  if (!message) {
-    setStatus("Enter a message about your claim.", "error");
-    return;
-  }
-  sendButton.disabled = conversationFile.disabled = messageInput.disabled = true;
-  modeButton.disabled = newClaimButton.disabled = attachButton.disabled = true;
-  setAgentStatus("Thinking…", "working");
-  try {
-    if (await handlePolicyReply(message)) return;
-    chatLine("employee", message);
-    messageInput.value = "";
-    autoResizeTextarea();
-    setStatus("");
+conversationForm.addEventListener("submit", async (event) => { // Run this when the claim form is submitted (button click or Enter)
+  event.preventDefault(); // Stop the browser from reloading the page
+  const message = messageInput.value.trim(); // Read the typed message and trim extra spaces
+  if (expenseFlowDebug) debugger; // Pause in the debugger if debug mode is on
+  if (!message) { // If the message is empty...
+    setStatus("Enter a message about your claim.", "error"); // ...show an error
+    return; // ...and stop here
+  } // End of empty-message check
+  sendButton.disabled = conversationFile.disabled = messageInput.disabled = true; // Lock send button, file input and text box to prevent double submit
+  modeButton.disabled = newClaimButton.disabled = attachButton.disabled = true; // Lock the mode, new-claim and attach buttons too
+  setAgentStatus("Thinking…", "working"); // Show "Thinking…" in the status pill
+  try { // Start the main flow; errors jump to catch
+    if (await handlePolicyReply(message)) return; // If the app is awaiting a claim-creation answer, handle it there and stop
+    chatLine("employee", message); // Show the user's message in the chat
+    messageInput.value = ""; // Clear the text box
+    autoResizeTextarea(); // Shrink the text box back to its normal size
+    setStatus(""); // Clear any old status message
 
-    if (!draft && !conversationReceiptId && conversationFile.files[0]) {
-      const selected = conversationFile.files[0];
-      if (selected.size === 0 || selected.size > maxBytes) {
-        setStatus("Attach a receipt file (PDF, PNG, or JPEG up to 10 MiB) before starting.", "error");
-        setAgentStatus("Needs receipt", "attention");
-        return;
-      }
-      beginTrace("Uploading receipt");
-      addTraceStep(`Uploading ${selected.name}`, "upload.receipt");
-      const data = new FormData();
-      data.append("file", selected);
-      conversationReceiptId = (await post("/receipts", data)).receipt_id;
-      endTrace("done", "Receipt uploaded");
-      if (expenseFlowDebug) debugger; // Inspect the returned receipt ID.
-    }
+    if (!draft && !conversationReceiptId && conversationFile.files[0]) { // Only for a new claim with a file attached that isn't uploaded yet
+      const selected = conversationFile.files[0]; // Get the attached file
+      if (selected.size === 0 || selected.size > maxBytes) { // If the file is empty or too large...
+        setStatus("Attach a receipt file (PDF, PNG, or JPEG up to 10 MiB) before starting.", "error"); // ...show an error
+        setAgentStatus("Needs receipt", "attention"); // ...mark that a receipt is needed
+        return; // ...and stop here
+      } // End of file-size check
+      beginTrace("Uploading receipt"); // Start an activity trace in the chat
+      addTraceStep(`Uploading ${selected.name}`, "upload.receipt"); // Add an "Uploading <file>" step to it
+      const data = new FormData(); // Create a multipart form body
+      data.append("file", selected); // Put the file into it
+      conversationReceiptId = (await post("/receipts", data)).receipt_id; // API CALL 1: upload the file and keep the returned receipt ID
+      endTrace("done", "Receipt uploaded"); // Mark the upload trace as done
+      if (expenseFlowDebug) debugger; // Pause in the debugger to inspect the receipt ID
+    } // End of upload block
 
-    const turn = await streamUnifiedTurn({
-      message,
-      draft_id: draft?.id || null,
-      receipt_id: draft ? null : conversationReceiptId,
-      revision: draft?.revision ?? null,
-      history: draft ? [] : preClaimHistory,
-    });
+    const turn = await streamUnifiedTurn({ // API CALL 2: send the turn to /agent/turn/stream and wait for the result
+      message, // The user's message
+      draft_id: draft?.id || null, // Existing claim draft ID, if any
+      receipt_id: draft ? null : conversationReceiptId, // Receipt ID, only when there is no draft yet
+      revision: draft?.revision ?? null, // Draft version, so the server can detect stale edits
+      history: draft ? [] : preClaimHistory, // Earlier chat, only needed before a draft exists
+    }); // End of request payload
 
-    if (turn.draft) {
-      preClaimHistory = [];
-      syncDraftChrome(turn.draft);
-      updateInspectorChecks(turn.draft, { inputs: turn.inputs || {}, result: turn.policy_review || null });
-      document.dispatchEvent(new CustomEvent("expense:turn", { detail: turn }));
-    } else {
-      chatLine("assistant", turn.reply);
-      preClaimHistory.push({ role: "employee", content: message }, { role: "assistant", content: turn.reply });
-      preClaimHistory = preClaimHistory.slice(-10);
-      setAgentStatus(turn.needs_receipt ? "Needs receipt" : "Ready", turn.needs_receipt ? "attention" : "idle");
-    }
-    setStatus("");
-  } catch (error) {
-    if (error.status === 409 && draft) {
-      try {
-        await restoreDraft(draft.id);
-        messageInput.value = message;
-        autoResizeTextarea();
-        setStatus("The draft changed. Review the latest reply before submitting again.", "review");
-      } catch (refreshError) {
-        setStatus(refreshError.message, "error");
-      }
-    } else {
-      setStatus(error instanceof TypeError ? "Could not reach the server. Try again." : error.message, "error");
-      setAgentStatus("Error", "error");
-    }
-  } finally {
-    sendButton.disabled = conversationFile.disabled = messageInput.disabled = false;
-    modeButton.disabled = newClaimButton.disabled = attachButton.disabled = false;
-  }
-});
+    if (turn.draft) { // If the server returned a claim draft...
+      preClaimHistory = []; // ...drop the pre-claim chat history
+      syncDraftChrome(turn.draft); // ...update the title, summary and buttons for the draft
+      updateInspectorChecks(turn.draft, { inputs: turn.inputs || {}, result: turn.policy_review || null }); // ...update the checks panel with policy results
+      document.dispatchEvent(new CustomEvent("expense:turn", { detail: turn })); // ...notify policy.js to render the assistant's reply
+    } else { // Otherwise (plain chat, no draft yet)...
+      chatLine("assistant", turn.reply); // ...show the assistant's reply
+      preClaimHistory.push({ role: "employee", content: message }, { role: "assistant", content: turn.reply }); // ...remember this question and answer
+      preClaimHistory = preClaimHistory.slice(-10); // ...keep only the last 10 history entries
+      setAgentStatus(turn.needs_receipt ? "Needs receipt" : "Ready", turn.needs_receipt ? "attention" : "idle"); // ...show "Needs receipt" or "Ready"
+    } // End of draft/no-draft branch
+    setStatus(""); // Clear the status message
+  } catch (error) { // Handle any error from the steps above
+    if (error.status === 409 && draft) { // 409 means the draft changed on the server
+      try { // Try to recover
+        await restoreDraft(draft.id); // Reload the latest draft
+        messageInput.value = message; // Put the user's message back in the box
+        autoResizeTextarea(); // Resize the box to fit it
+        setStatus("The draft changed. Review the latest reply before submitting again.", "review"); // Ask the user to review and resend
+      } catch (refreshError) { // If reloading also fails...
+        setStatus(refreshError.message, "error"); // ...show that error
+      } // End of recovery attempt
+    } else { // Any other error...
+      setStatus(error instanceof TypeError ? "Could not reach the server. Try again." : error.message, "error"); // ...show it (TypeError means the server was unreachable)
+      setAgentStatus("Error", "error"); // ...and set the status pill to "Error"
+    } // End of error handling
+  } finally { // Always runs, on success, error or early return
+    sendButton.disabled = conversationFile.disabled = messageInput.disabled = false; // Unlock send button, file input and text box
+    modeButton.disabled = newClaimButton.disabled = attachButton.disabled = false; // Unlock the mode, new-claim and attach buttons
+  } // End of try/catch/finally
+}); // End of submit handler
 
 function showLoginScreen(errorMessage = "") {
   currentUser = null;

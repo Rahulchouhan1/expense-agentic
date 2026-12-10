@@ -203,30 +203,30 @@ def list_my_drafts(user: AuthenticatedUser = Depends(get_current_user)) -> list[
     return list_user_drafts(user.user_id)
 
 
-@app.post("/agent/turn/stream")
-async def unified_agent_turn(
-    body: AgentTurnRequest,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> StreamingResponse:
-    async def events():
-        try:
-            async for event in stream_agent_turn(body, user):
-                yield json.dumps(event) + "\n"
-        except HTTPException as exc:
-            yield json.dumps({"type": "error", "status": exc.status_code, "message": str(exc.detail)}) + "\n"
-        except DraftConflict as exc:
-            yield json.dumps({"type": "error", "status": 409, "message": str(exc)}) + "\n"
-        except (DatabaseUnavailable, VisionUnavailable) as exc:
-            yield json.dumps({"type": "error", "status": 503, "message": str(exc)}) + "\n"
-        except Exception as exc:
-            logging.getLogger(__name__).error("Unified agent turn failed (%s)", type(exc).__name__)
-            yield json.dumps({"type": "error", "status": 500, "message": "Could not process your request. Try again."}) + "\n"
+@app.post("/agent/turn/stream")  # Register this function for POST /agent/turn/stream
+async def unified_agent_turn(  # Async endpoint that runs one chat turn with the agent
+    body: AgentTurnRequest,  # Request body: message, draft_id, receipt_id, revision, history
+    user: AuthenticatedUser = Depends(get_current_user),  # The logged-in user (rejects the request if not logged in)
+) -> StreamingResponse:  # Returns a response that is sent piece by piece
+    async def events():  # Generator that produces the stream, one line per event
+        try:  # Catch errors and send them as events
+            async for event in stream_agent_turn(body, user):  # Run the agent and receive its events
+                yield json.dumps(event) + "\n"  # Send each event as one JSON line
+        except HTTPException as exc:  # An HTTP error raised by the agent...
+            yield json.dumps({"type": "error", "status": exc.status_code, "message": str(exc.detail)}) + "\n"  # ...send it with its own status code
+        except DraftConflict as exc:  # The draft changed meanwhile...
+            yield json.dumps({"type": "error", "status": 409, "message": str(exc)}) + "\n"  # ...send 409 so the browser reloads the draft
+        except (DatabaseUnavailable, VisionUnavailable) as exc:  # Database or vision AI is down...
+            yield json.dumps({"type": "error", "status": 503, "message": str(exc)}) + "\n"  # ...send 503 (service unavailable)
+        except Exception as exc:  # Any other unexpected error...
+            logging.getLogger(__name__).error("Unified agent turn failed (%s)", type(exc).__name__)  # ...log only the error type
+            yield json.dumps({"type": "error", "status": 500, "message": "Could not process your request. Try again."}) + "\n"  # ...send a generic 500 message without internal details
 
-    return StreamingResponse(
-        events(),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return StreamingResponse(  # Start streaming the response
+        events(),  # Calls the generator above
+        media_type="application/x-ndjson",  # Format: newline-delimited JSON
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},  # Ask for no caching and no proxy buffering, so events can arrive immediately
+    )  # End of response
 
 
 @app.get("/claims/drafts/{draft_id}")
