@@ -84,30 +84,17 @@ def _to_openai_tools(tools: list[dict[str, Any]], allowed_tools: set[str]) -> li
     return converted
 
 
-def _clean_gemini_schema(node: Any) -> Any:
-    if isinstance(node, list):
-        return [_clean_gemini_schema(item) for item in node]
-    if not isinstance(node, dict):
-        return node
-    cleaned = {}
-    for key, val in node.items():
-        if key in {"$schema", "additionalProperties", "default", "title"}:
-            continue
-        cleaned[key] = _clean_gemini_schema(val)
-    return cleaned
-
-
 def _to_gemini_tools(tools: list[dict[str, Any]], allowed_tools: set[str]) -> list[genai_types.Tool]:
     declarations = []
     for tool in tools:
         if tool["name"] not in allowed_tools:
             continue
-        params = _clean_gemini_schema(tool.get("parameters") or {"type": "object", "properties": {}})
         declarations.append(
             genai_types.FunctionDeclaration(
                 name=tool["name"],
                 description=tool.get("description") or "",
-                parameters=params,
+                # MCP publishes JSON Schema; Gemini's own `parameters` type rejects parts of it.
+                parameters_json_schema=tool.get("parameters") or {"type": "object", "properties": {}},
             )
         )
     return [genai_types.Tool(function_declarations=declarations)] if declarations else []
