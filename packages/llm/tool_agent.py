@@ -1,4 +1,12 @@
-"""Bounded native tool-calling loop supporting Groq and Gemini with step allowlists."""
+"""Bounded native tool-calling loop supporting Groq and Gemini with step allowlists.
+
+Where this sits in the flow:
+  apps/api/agent_turn.py:stream_agent_turn() -> calls run_tool_agent(...)
+    1) Tries Groq (_run_groq_tool_loop) first if GROQ_API_KEY is set; falls back to Gemini (_run_gemini_tool_loop).
+    2) Loops up to max_steps (default 8): LLM picks a tool -> _invoke_tool() checks allowed_tools ->
+       calls agent_turn.py's tool_executor() -> streams tool_call / tool_result events via on_event().
+    3) Ends when the LLM produces the structured output_schema (AgentTurnDecision).
+"""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -49,6 +57,7 @@ async def _emit(callback: EventCallback | None, event: dict[str, Any]) -> None:
         await res
 
 
+# Enforces the tool allowlist, calls tool_executor(name, args), and normalizes any errors for the LLM
 async def _invoke_tool(
     executor: ToolExecutor,
     name: str,
@@ -118,6 +127,7 @@ def _parse_finish_json(raw: str, output_schema: type[Result]) -> Result | None:
         return None
 
 
+# Runs the multi-step tool-calling loop against Groq's OpenAI-compatible tool-use endpoint
 async def _run_groq_tool_loop(
     *,
     api_key: str,
@@ -266,6 +276,7 @@ async def _run_groq_tool_loop(
     raise VisionUnavailable(f"Agent exceeded max tool steps ({max_steps}).")
 
 
+# Runs the multi-step tool-calling loop against Gemini's native function-calling API
 async def _run_gemini_tool_loop(
     *,
     instruction: str,

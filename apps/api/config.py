@@ -1,4 +1,10 @@
-"""Application configuration loaded from environment variables and .env."""
+"""Application configuration loaded from environment variables and .env.
+
+Used across:
+  - apps/api/auth.py (AUTH_SECRET_KEY, AUTH_COOKIE_NAME, AUTH_TOKEN_TTL_SECONDS, APP_ENV)
+  - apps/api/db.py (SQLAlchemy URL for the Opera backend & MCP server)
+  - apps/api/routes/claims.py / claim_threads.py (INTERNAL_API_SECRET, CLAIM_TEST_CREATOR)
+"""
 from __future__ import annotations
 
 from functools import lru_cache

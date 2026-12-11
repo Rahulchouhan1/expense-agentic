@@ -1,3 +1,15 @@
+"""Deterministic policy, date, vendor, duplicate, and branch-budget checks.
+
+Where this sits in the flow:
+  Called by:
+    - agent_turn.py (when the LLM invokes the run_policy_checks tool)
+    - main.py (/claims/drafts/{id}/policy-check and /confirm-review)
+    - claim_threads.py (prepare_creation re-verifies before creating the claim)
+  Calls MCP server tools (apps/mcp/server.py) via ExpenseMCPClient:
+    - get_expense_policy_options (valid expense types & branches)
+    - get_expense_policy (vendor requirement + remaining branch budget)
+    - check_duplicate (exact & near-duplicate active claims)
+"""
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -35,6 +47,7 @@ class BudgetReview(BaseModel):
     message: str
 
 
+# Compares claimed_paise against remaining branch budget for the fiscal year & month
 def review_budget(policy: ExpensePolicyResult, claimed_paise: int) -> BudgetReview:
     if policy.remaining_amount is None:
         return BudgetReview(status="pending", message="No remaining budget was available for this branch and period. Budget review is pending.")
@@ -62,6 +75,7 @@ class PolicyReview(BaseModel):
     budget_exception_role_id: int | None = None
 
 
+# Reads valid expense types and branches from the MCP tool server
 async def read_options(client: ExpenseMCPClient) -> PolicyOptions:
     result = await client.call_tool("get_expense_policy_options")
     if not result.ok:
@@ -69,6 +83,7 @@ async def read_options(client: ExpenseMCPClient) -> PolicyOptions:
     return PolicyOptions.model_validate(result.data)
 
 
+# Public wrapper called by GET /claims/policy-options in main.py
 async def policy_options() -> PolicyOptions:
     try:
         async with ExpenseMCPClient() as client:
@@ -77,6 +92,13 @@ async def policy_options() -> PolicyOptions:
         raise PolicyUnavailable("Could not load expense types and branches from MCP.") from exc
 
 
+# Main deterministic compliance check pipeline (plain Python rules, never decided by the LLM):
+#   1) Ensure draft revision matches and amount check already passed
+#   2) Fetch policy & remaining budget from MCP (get_expense_policy)
+#   3) Enforce 45-day bill age rule & reject future dates + verify amount agreement
+#   4) Enforce vendor confirmation if required by policy
+#   5) Check for exact/near duplicates via MCP (check_duplicate)
+#   6) Evaluate remaining budget (passes, or escalates for budget exception if exceeded)
 async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
     if draft.revision != body.revision:
         raise DraftConflict("The draft changed. Refresh and check policy again.")
@@ -177,12 +199,14 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
         message=summary_message,
     )
 
+# Picks the bill/voucher reference number from user input first, else from unique extracted page reference
 def receipt_reference(draft: DraftResponse, body: PolicyInput) -> str:
     references = {page.reference_number.value.strip() for page in draft.pages
                   if page.reference_number and page.reference_number.value.strip()}
     return body.bill_number or (references.pop() if len(references) == 1 else "")
 
 
+# Calls MCP check_duplicate to detect active claims with matching branch + bill_date + bill_number/amount
 async def review_duplicate(draft: DraftResponse, body: PolicyInput) -> DuplicateReview:
     number = receipt_reference(draft, body)
     if not number:

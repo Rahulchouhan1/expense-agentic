@@ -1,4 +1,8 @@
-"""Independent OCR cross-check and bounded self-correction reflection loop."""
+"""Independent OCR cross-check and bounded self-correction reflection loop.
+
+Verifies LLM-extracted receipt fields against embedded PDF text or local Tesseract OCR
+to catch hallucinations and ambiguous DD/MM vs MM/DD dates.
+"""
 from __future__ import annotations
 
 from collections.abc import Callable

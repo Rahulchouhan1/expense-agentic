@@ -1,3 +1,5 @@
+-- Migration 001: Core tables for conversational expense claim drafts and draft messages.
+-- Used by apps/api/claim_drafts.py and apps/api/agent_turn.py.
 CREATE TABLE IF NOT EXISTS expense_claim_drafts (
     id uuid PRIMARY KEY,
     receipt_id uuid NOT NULL UNIQUE,

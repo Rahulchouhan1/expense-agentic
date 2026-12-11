@@ -1,4 +1,8 @@
-"""Configuration for the worker and MCP Client loaded from .env."""
+"""Configuration for the worker and MCP Client loaded from .env.
+
+Controls how ExpenseMCPClient (apps/worker/mcp_client.py) connects to apps/mcp/server.py
+(default: stdio subprocess running `python -m apps.mcp.server`).
+"""
 from __future__ import annotations
 
 from functools import lru_cache

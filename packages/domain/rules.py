@@ -1,4 +1,11 @@
-"""Preview selected claim checks using trusted inputs supplied by the caller."""
+"""Preview selected claim checks using trusted inputs supplied by the caller.
+
+Pure deterministic business rules (NO database, NO LLM, NO network).
+Called by:
+  - apps/api/main.py:/claims/preview and routes/claims.py:/claims/preview
+  - apps/api/receipt_review.py & policy_review.py (uses amount_findings)
+  - apps/api/services/claim_service.py (uses validate_claim_creation before saving to Opera)
+"""
 from dataclasses import dataclass
 from datetime import date
 
@@ -15,6 +22,7 @@ class ClaimEvidence:
 REQUIRED_DOCUMENTS: frozenset[str] = frozenset()
 
 
+# Checks that claimed & extracted amounts are positive and match down to the last paisa
 def amount_findings(claimed_paise: int, extracted_paise: int) -> list[str]:
     findings = []
     if min(claimed_paise, extracted_paise) <= 0:
@@ -24,6 +32,7 @@ def amount_findings(claimed_paise: int, extracted_paise: int) -> list[str]:
     return findings
 
 
+# Enforces core rules: non-future bill date, <= 45 days old, amount match, and at least one attached doc
 def preview(claim: ClaimEvidence, as_of: date) -> dict:
     findings = []
     age = (as_of - claim.bill_date).days

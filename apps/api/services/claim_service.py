@@ -1,4 +1,11 @@
-"""Use-case orchestration for expense claim creation, status, submit, and update."""
+"""Use-case orchestration for expense claim creation, status, submit, and update.
+
+Called by: apps/api/routes/claims.py (port 8001)
+Calls:
+  - packages/domain/rules.py:validate_claim_creation() (deterministic rules)
+  - apps/api/repositories/claims_repo.py (duplicate check + atomic SQL inserts)
+  - apps/api/repositories/policy_repo.py (budget check + next approver role)
+"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -33,6 +40,7 @@ class InvalidClaimStateError(Exception):
 
 def create_claim(session: Session, payload: CreateClaimRequest) -> ClaimResponse:
     """Validate deterministic rules, check duplicates & budget, and persist claim atomically."""
+    # Step 1: Pure deterministic validation (bill date, amount sum, attached docs)
     today_utc = datetime.now(timezone.utc).date()
     findings = validate_claim_creation(
         bill_date=payload.bill_date,
@@ -42,6 +50,7 @@ def create_claim(session: Session, payload: CreateClaimRequest) -> ClaimResponse
         as_of=today_utc,
     )
 
+    # Step 2: Refuse if an active claim with the same branch + bill_number + bill_date already exists
     duplicate_id = claims_repo.find_duplicate_claim(
         session,
         branch_id=payload.branch_id,
@@ -51,6 +60,7 @@ def create_claim(session: Session, payload: CreateClaimRequest) -> ClaimResponse
     if duplicate_id is not None:
         raise DuplicateClaimError(duplicate_id)
 
+    # Step 3: Evaluate remaining branch budget & find the first approver role
     primary_expense_type = payload.line_items[0].expense_type
     budget_exceeded, next_approval_role = policy_repo.evaluate_budget_and_approver(
         session,
@@ -61,6 +71,7 @@ def create_claim(session: Session, payload: CreateClaimRequest) -> ClaimResponse
         year=payload.expense_claim_year,
     )
 
+    # Step 4: Set initial claim status ("needs_fix" if rule findings exist, else "draft") and save atomically
     status = "needs_fix" if findings else "draft"
     sub_status = "budget_exceeded" if budget_exceeded else None
 

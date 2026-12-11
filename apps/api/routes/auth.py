@@ -1,4 +1,10 @@
-"""Authentication endpoints for login, logout, current profile, and active branch selection."""
+"""Authentication endpoints for login, logout, current profile, and active branch selection.
+
+Where this sits in the flow:
+  Browser login screen / branch dropdown (apps/web/static/review.js)
+    -> /auth/* routes here (mounted into main.py via app.include_router(auth_router))
+    -> calls apps/api/auth.py (password verification, JWT cookie creation, IAM + Opera user hydration)
+"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -17,6 +23,7 @@ from apps.api.auth import (
     set_session_cookie,
 )
 
+# All endpoints below are prefixed with /auth (e.g. POST /auth/login)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
@@ -29,6 +36,8 @@ class ActiveBranchRequest(BaseModel):
     branch_id: StrictInt | None = Field(default=None, gt=0)
 
 
+# Called when the user submits the login form in review.js.
+# Verifies Argon2 password against iam_users_password, creates an HttpOnly JWT cookie, and returns user profile.
 @router.post("/login", response_model=AuthenticatedUser)
 async def login(body: LoginRequest, response: Response) -> AuthenticatedUser:
     try:
@@ -46,23 +55,28 @@ async def login(body: LoginRequest, response: Response) -> AuthenticatedUser:
     return user
 
 
+# Called when the user clicks Sign out: deletes the HttpOnly session cookie in the browser
 @router.post("/logout")
 def logout(response: Response) -> dict[str, bool]:
     clear_session_cookie(response)
     return {"logged_out": True}
 
 
+# Called on page load by review.js (bootstrapAuth) to check if a valid session cookie already exists
 @router.get("/me", response_model=AuthenticatedUser)
 def me(user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
     return user
 
 
+# Called when a multi-branch or all-branch user switches the active branch dropdown in the sidebar.
+# Re-issues the JWT cookie with the new selected_branch_id so future requests remember it.
 @router.post("/active-branch", response_model=AuthenticatedUser)
 async def set_active_branch(
     body: ActiveBranchRequest,
     response: Response,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AuthenticatedUser:
+    # Single-branch users cannot switch branches
     if user.branch_scope == "single":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -74,6 +88,7 @@ async def set_active_branch(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have access to the selected branch.",
             )
+        # For super-users ("all" scope), verify the chosen branch actually exists and is active in opera_branch
         if user.branch_scope == "all":
             branch = await run_in_threadpool(resolve_branch_is_active, body.branch_id)
             if branch is None:

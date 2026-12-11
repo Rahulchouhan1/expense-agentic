@@ -1,3 +1,18 @@
+// =============================================================================
+// MAIN WORKSPACE & AUTH FRONTEND CONTROLLER (apps/web/static/review.js)
+// -----------------------------------------------------------------------------
+// Startup flow (at bottom of file):
+//   bootstrapAuth() -> GET /auth/me
+//     - If 401: showLoginScreen() -> user submits loginForm -> POST /auth/login
+//     - If 200: applyAuthenticatedUser() -> loads branches, recent drafts, and active session
+//
+// Chat turn flow:
+//   conversationForm submit -> uploads receipt (POST /receipts) if attached
+//     -> streamUnifiedTurn() (POST /agent/turn/stream, NDJSON stream)
+//     -> dispatches "expense:turn" event to policy.js
+// =============================================================================
+
+// DOM references: Login screen & user/branch sidebar controls
 const appShell = document.querySelector("#app-shell");
 const authScreen = document.querySelector("#auth-screen");
 const loginForm = document.querySelector("#login-form");
@@ -19,6 +34,7 @@ const closeSidebarBtn = document.querySelector("#close-sidebar");
 const toggleInspectorBtn = document.querySelector("#toggle-inspector");
 const themeToggleBtn = document.querySelector("#theme-toggle");
 
+// DOM references: Manual-mode form & right-hand Inspector (receipt preview + extracted fields)
 const form = document.querySelector("#receipt-form");
 const fileInput = document.querySelector("#receipt");
 const extractButton = document.querySelector("#extract");
@@ -32,6 +48,7 @@ const pageControl = document.querySelector("#page-control");
 const pageSelect = document.querySelector("#page");
 const fieldList = document.querySelector("#fields");
 
+// DOM references: Chat workspace, composer, file inputs, and inspector check panel
 const conversationForm = document.querySelector("#conversation-form");
 const conversationPanel = document.querySelector("#conversation-panel");
 const manualPanel = document.querySelector("#manual-panel");
@@ -60,6 +77,7 @@ const modeButton = document.querySelector("#change-mode");
 const tabButtons = document.querySelectorAll(".inspector-tabs .tab-btn");
 const tabPanels = document.querySelectorAll(".inspector-body .tab-panel");
 
+// Local/session storage keys scoped per signed-in user_id
 const savedDraftPrefix = "expense-agent-draft";
 const historyStoragePrefix = "expense-agent-history";
 const themeStorageKey = "expense-agent-theme";
@@ -511,6 +529,7 @@ window.agentUI = {
   },
 };
 
+// Populates the "Extracted" inspector tab with OCR fields & quote evidence for the selected receipt page
 function showPage(index) {
   const page = pages[index];
   sourceLabel.textContent = sourceLabels[page.source];
@@ -538,6 +557,7 @@ function showPage(index) {
   }
 }
 
+// Renders a local preview (PDF iframe or image) in the "Receipt" inspector tab before/after upload
 async function showPreview(file, input = fileInput) {
   const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
   if (input && input.files && input.files.length && input.files[0] !== file) return;
@@ -554,6 +574,7 @@ async function showPreview(file, input = fileInput) {
   openPreview.hidden = false;
 }
 
+// Shared JSON POST helper: handles 401 session expiry (re-shows login) and throws readable HTTP errors
 async function post(url, body, headers) {
   const response = await fetch(url, { method: "POST", body, headers });
   const payload = await response.json().catch(() => null);
@@ -597,6 +618,7 @@ fileInput.addEventListener("change", () => {
 
 pageSelect.addEventListener("change", () => showPage(Number(pageSelect.value)));
 
+// Manual-mode form submit: uploads receipt (POST /receipts) and checks amount (POST /receipts/{id}/review)
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const file = fileInput.files[0];
@@ -762,6 +784,7 @@ function renderAssistantContent(text) {
   return container;
 }
 
+// Appends one user ("You") or assistant ("Expense Agent") message bubble to the chat thread
 function chatLine(role, content) {
   const item = document.createElement("li");
   item.className = "message message-" + role;
@@ -805,7 +828,11 @@ function addActivity(message) {
 }
 
 async function streamUnifiedTurn(payload) { // Send one chat turn to the agent and read its streamed reply
+<<<<<<< Updated upstream
   const response = await fetch("/agent/turn/stream", { // API call to the agent endpoint
+=======
+  const response = await fetch("/agent/turn/stream", { // API call to main.py:unified_agent_turn()
+>>>>>>> Stashed changes
     method: "POST", // Use POST
     headers: { "Content-Type": "application/json" }, // Tell the server the body is JSON
     body: JSON.stringify(payload), // Convert the payload object to a JSON string
@@ -863,6 +890,7 @@ function setAttachmentChip(label) {
   clearAttachmentBtn.hidden = Boolean(draft);
 }
 
+// Updates header title, draft badge, attachment chip, sidebar history, and extracted-fields tab for a draft
 function syncDraftChrome(updatedDraft) {
   if (traceOwnerDraftId && traceOwnerDraftId !== updatedDraft.id) {
     traceGroups.length = 0;
@@ -912,6 +940,7 @@ function syncDraftChrome(updatedDraft) {
   }
 }
 
+// Renders a loaded draft in the UI and notifies policy.js ("expense:draft") to restore its thread & buttons
 function showDraft(updatedDraft) {
   currentPolicyState = null;
   syncDraftChrome(updatedDraft);
@@ -942,6 +971,7 @@ function resetPreview() {
   preview.replaceChildren(placeholder);
 }
 
+// Clears active draft state and resets the workspace for a fresh claim conversation
 function startAnotherDraft() {
   draft = null;
   currentPolicyState = null;
@@ -1018,6 +1048,7 @@ newClaimButton.addEventListener("click", () => {
   startAnotherDraft();
 });
 
+// Fetches an existing draft from GET /claims/drafts/{id} (called on refresh or when clicking a sidebar session)
 async function restoreDraft(id) {
   setAgentStatus("Loading…", "working");
   const response = await fetch(`/claims/drafts/${encodeURIComponent(id)}`);
@@ -1087,10 +1118,17 @@ if (composerDropzone) {
   });
 }
 
+<<<<<<< Updated upstream
 conversationForm.addEventListener("submit", async (event) => { // Run this when the claim form is submitted (button click or Enter)
   event.preventDefault(); // Stop the browser from reloading the page
   const message = messageInput.value.trim(); // Read the typed message and trim extra spaces
   if (expenseFlowDebug) debugger; // Pause in the debugger if debug mode is on
+=======
+conversationForm.addEventListener("submit", async (event) => { // Run this when "Start claim" / "Send reply" is clicked or Enter is pressed
+  event.preventDefault(); // Stop the browser from reloading the page
+  const message = messageInput.value.trim(); // Read the typed message and trim extra spaces
+  if (expenseFlowDebug) debugger; // Pause in the debugger if ?debug=1 is in the URL
+>>>>>>> Stashed changes
   if (!message) { // If the message is empty...
     setStatus("Enter a message about your claim.", "error"); // ...show an error
     return; // ...and stop here
@@ -1099,7 +1137,11 @@ conversationForm.addEventListener("submit", async (event) => { // Run this when 
   modeButton.disabled = newClaimButton.disabled = attachButton.disabled = true; // Lock the mode, new-claim and attach buttons too
   setAgentStatus("Thinking…", "working"); // Show "Thinking…" in the status pill
   try { // Start the main flow; errors jump to catch
+<<<<<<< Updated upstream
     if (await handlePolicyReply(message)) return; // If the app is awaiting a claim-creation answer, handle it there and stop
+=======
+    if (await handlePolicyReply(message)) return; // If policy.js is waiting for a line-item answer, handle it there and stop
+>>>>>>> Stashed changes
     chatLine("employee", message); // Show the user's message in the chat
     messageInput.value = ""; // Clear the text box
     autoResizeTextarea(); // Shrink the text box back to its normal size
@@ -1116,12 +1158,20 @@ conversationForm.addEventListener("submit", async (event) => { // Run this when 
       addTraceStep(`Uploading ${selected.name}`, "upload.receipt"); // Add an "Uploading <file>" step to it
       const data = new FormData(); // Create a multipart form body
       data.append("file", selected); // Put the file into it
+<<<<<<< Updated upstream
       conversationReceiptId = (await post("/receipts", data)).receipt_id; // API CALL 1: upload the file and keep the returned receipt ID
+=======
+      conversationReceiptId = (await post("/receipts", data)).receipt_id; // API CALL 1: upload the file to main.py:/receipts and keep the returned receipt_id
+>>>>>>> Stashed changes
       endTrace("done", "Receipt uploaded"); // Mark the upload trace as done
       if (expenseFlowDebug) debugger; // Pause in the debugger to inspect the receipt ID
     } // End of upload block
 
+<<<<<<< Updated upstream
     const turn = await streamUnifiedTurn({ // API CALL 2: send the turn to /agent/turn/stream and wait for the result
+=======
+    const turn = await streamUnifiedTurn({ // API CALL 2: send the turn to main.py:/agent/turn/stream and wait for the result
+>>>>>>> Stashed changes
       message, // The user's message
       draft_id: draft?.id || null, // Existing claim draft ID, if any
       receipt_id: draft ? null : conversationReceiptId, // Receipt ID, only when there is no draft yet
@@ -1133,7 +1183,11 @@ conversationForm.addEventListener("submit", async (event) => { // Run this when 
       preClaimHistory = []; // ...drop the pre-claim chat history
       syncDraftChrome(turn.draft); // ...update the title, summary and buttons for the draft
       updateInspectorChecks(turn.draft, { inputs: turn.inputs || {}, result: turn.policy_review || null }); // ...update the checks panel with policy results
+<<<<<<< Updated upstream
       document.dispatchEvent(new CustomEvent("expense:turn", { detail: turn })); // ...notify policy.js to render the assistant's reply
+=======
+      document.dispatchEvent(new CustomEvent("expense:turn", { detail: turn })); // ...notify policy.js to render the assistant's reply and checkpoint buttons
+>>>>>>> Stashed changes
     } else { // Otherwise (plain chat, no draft yet)...
       chatLine("assistant", turn.reply); // ...show the assistant's reply
       preClaimHistory.push({ role: "employee", content: message }, { role: "assistant", content: turn.reply }); // ...remember this question and answer
@@ -1175,6 +1229,7 @@ function showLoginScreen(errorMessage = "") {
   loginUsername?.focus();
 }
 
+// Populates the sidebar branch pill (for 1-branch users) or dropdown (for multi/all-branch users)
 async function populateBranchSelector(user) {
   if (user.branch_scope === "single" && user.branches.length === 1) {
     const b = user.branches[0];
@@ -1206,6 +1261,7 @@ async function populateBranchSelector(user) {
   activeBranchSelect.value = activeId ? String(activeId) : "";
 }
 
+// Switches UI from login screen to workspace and loads the user's drafts & saved session
 async function applyAuthenticatedUser(user) {
   currentUser = user;
   authScreen.hidden = true;
@@ -1228,6 +1284,7 @@ async function applyAuthenticatedUser(user) {
   }
 }
 
+// Handles login form submit -> POST /auth/login -> sets HttpOnly session cookie on server
 loginForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   loginError.hidden = true;
@@ -1272,6 +1329,7 @@ activeBranchSelect?.addEventListener("change", async () => {
   }
 });
 
+// Startup check on page load: checks GET /auth/me to see if the user already has a valid cookie
 (async function bootstrapAuth() {
   try {
     const response = await fetch("/auth/me");
@@ -1286,6 +1344,7 @@ activeBranchSelect?.addEventListener("change", async () => {
   }
 })();
 
+// Uploads a new receipt to replace the current draft's file (POST /claims/drafts/{id}/receipt)
 async function handleReplacementUpload(selected) {
   if (!selected || !draft) return;
   const current = draft;

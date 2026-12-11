@@ -1,3 +1,11 @@
+"""Draft persistence, revision locking, amount reconciliation, and confirmation checkpoints.
+
+Where this sits in the flow:
+  - agent_turn.py calls get_draft(), find_draft_for_receipt(), draft_response(), evaluate(), read_messages()
+  - main.py calls list_user_drafts(), get_draft(), confirm_review(), replace_receipt()
+  - Tables used: expense_claim_drafts, expense_claim_draft_messages,
+                 expense_claim_policy_threads, expense_claim_receipt_versions
+"""
 from decimal import Decimal
 from os import getenv
 from typing import Annotated, Literal
@@ -16,12 +24,14 @@ from packages.documents.voucher import PageReceipt
 EmployeeMessage = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
 
 
+# In-memory representation of a chat message stored in expense_claim_draft_messages
 class DraftMessage(BaseModel):
     revision: int | None = None
     role: Literal["employee", "assistant"]
     content: str
 
 
+# Raw row structure from the expense_claim_drafts PostgreSQL table
 class DraftState(BaseModel):
     id: UUID
     receipt_id: UUID
@@ -35,16 +45,20 @@ class DraftState(BaseModel):
     pages: list[PageReceipt]
 
 
+# API response model: DraftState + computed status, amount_check, and message history
 class DraftResponse(DraftState):
     status: Literal["awaiting_details", "needs_correction", "needs_review", "ready_for_policy"]
     amount_check: AmountCheck | None = None
     messages: list[DraftMessage]
 
 
+# Raised whenever a request targets an outdated draft revision (mapped to HTTP 409 in main.py)
 class DraftConflict(RuntimeError):
     pass
 
 
+# Evaluates whether claimed_paise matches the extracted receipt total (via receipt_review.py).
+# Returns (status, prompt_message, AmountCheck). Only "ready_for_policy" allows policy checks to run.
 def evaluate(draft: DraftState) -> tuple[str, str, AmountCheck | None]:
     if draft.claimed_paise is None:
         return "awaiting_details", "What amount are you claiming in INR?", None
@@ -76,11 +90,13 @@ def evaluate(draft: DraftState) -> tuple[str, str, AmountCheck | None]:
     )
 
 
+# Combines a DraftState DB row with its evaluated amount_check and message log into a DraftResponse
 def draft_response(state: DraftState, messages: list[DraftMessage]) -> DraftResponse:
     status, _, check = evaluate(state)
     return DraftResponse(**state.model_dump(), status=status, amount_check=check, messages=messages)
 
 
+# Reads all chat messages linked to a draft from expense_claim_draft_messages
 def read_messages(db: Connection[DictRow], draft_id: UUID) -> list[DraftMessage]:
     rows = db.execute(
         """
@@ -92,6 +108,7 @@ def read_messages(db: Connection[DictRow], draft_id: UUID) -> list[DraftMessage]
     return [DraftMessage.model_validate(row) for row in rows]
 
 
+# Inserts one employee/assistant turn pair into expense_claim_draft_messages
 def save_turn(db: Connection[DictRow], draft: DraftState, message: str, answer: str) -> None:
     db.execute(
         """
@@ -102,6 +119,7 @@ def save_turn(db: Connection[DictRow], draft: DraftState, message: str, answer: 
     )
 
 
+# Looks up an existing draft by its uploaded receipt_id (prevents duplicate drafts for same receipt)
 def find_draft_for_receipt(receipt_id: UUID) -> DraftResponse | None:
     with connect() as db:
         row = db.execute(
@@ -113,6 +131,7 @@ def find_draft_for_receipt(receipt_id: UUID) -> DraftResponse | None:
         return draft_response(state, read_messages(db, state.id))
 
 
+# Loads a single draft by its UUID and computes its latest status + amount_check
 def get_draft(draft_id: UUID) -> DraftResponse | None:
     with connect() as db:
         row = db.execute(
@@ -124,6 +143,7 @@ def get_draft(draft_id: UUID) -> DraftResponse | None:
         return draft_response(state, read_messages(db, state.id))
 
 
+# Returns the user's most recent drafts for the left sidebar "Recent sessions" list
 def list_user_drafts(user_id: int, limit: int = 12) -> list[dict]:
     with connect() as db:
         rows = db.execute(
@@ -139,6 +159,8 @@ def list_user_drafts(user_id: int, limit: int = 12) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+# Records a human checkpoint decision (Confirm draft, Reject, or Exception decision):
+# bumps draft.revision by +1, creates the matching policy_threads row, and saves the action summary message.
 def confirm_review(draft_id: UUID, revision: int, summary: str, policy_inputs: dict,
                    *, action: str = "Confirm draft") -> DraftResponse:
     with connect() as db:
@@ -168,6 +190,8 @@ def confirm_review(draft_id: UUID, revision: int, summary: str, policy_inputs: d
         save_turn(db, state, action, summary)
         return draft_response(state, read_messages(db, state.id))
 
+# Swaps in a newly uploaded receipt on an existing draft, archives the old receipt_id in
+# expense_claim_receipt_versions, bumps revision by +1, and re-runs evaluate().
 def replace_receipt(draft: DraftResponse, receipt_id: UUID, pages: list[PageReceipt]) -> DraftResponse:
     with connect() as db:
         row = db.execute(

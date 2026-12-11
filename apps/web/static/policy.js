@@ -1,6 +1,20 @@
-// Thin state & checkpoint UI renderer driven by backend session_status and policy_review.
+// =============================================================================
+// POLICY & HUMAN CHECKPOINT UI (loaded right after review.js)
+// -----------------------------------------------------------------------------
+// Where this fits in the flow:
+//   1. review.js handles login, file upload, and streaming /agent/turn/stream.
+//   2. When a turn returns with a draft, review.js fires custom DOM events:
+//        - "expense:turn"  -> renderUnifiedTurn() renders policy cards, quick chips, and decision buttons
+//        - "expense:draft" -> restoreDraftThread() reloads saved thread & checkpoint state after refresh
+//   3. Clicking checkpoint buttons calls main.py endpoints:
+//        - "Confirm draft"    -> POST /claims/drafts/{id}/confirm-review
+//        - "Approve creation" -> POST /claims/drafts/{id}/prepare-creation (creates claim in Opera :8001)
+//        - "Reject"           -> POST /claims/drafts/{id}/reject
+//        - Escalation gate    -> POST /claims/drafts/{id}/exception-decision
+// =============================================================================
 let policyTurn = null;
 
+// Renders clickable quick-reply chips (e.g. expense categories or branch names) when the agent sets ask_field
 function renderQuickOptions(options) {
   if (!Array.isArray(options) || !options.length) return;
   const wrap = document.createElement("li");
@@ -25,6 +39,7 @@ function renderQuickOptions(options) {
   window.agentUI?.scrollThreadToBottom();
 }
 
+// Displays Policy/Vendor, Duplicate (MCP), and Branch Budget (MCP) status cards in the chat thread
 function renderPolicyCards(result) {
   if (!result) return;
   const kind = result.status === "passed" ? "ok" : result.status === "needs_correction" ? "warn" : "";
@@ -50,6 +65,9 @@ function renderPolicyCards(result) {
   }
 }
 
+// Renders the two human-in-the-loop checkpoints:
+//   stage === "review"   -> "Confirm draft" / "Reject review"
+//   stage === "creation" -> "Approve creation" / "Reject creation"
 function renderDecision(turn, stage) {
   const row = document.createElement("li");
   row.className = "claim-decision";
@@ -110,6 +128,7 @@ function renderDecision(turn, stage) {
   window.agentUI?.scrollThreadToBottom();
 }
 
+// Renders reviewer controls when the claim is escalated (e.g. budget exceeded or prompt injection suspected)
 function renderExceptionGate(turn, escalationReason) {
   const row = document.createElement("li");
   row.className = "claim-decision";
@@ -147,28 +166,32 @@ function renderExceptionGate(turn, escalationReason) {
   window.agentUI?.scrollThreadToBottom();
 }
 
+// Called from renderDecision() (when clicking "Approve creation") or handlePolicyReply() (when replying with a line item).
+// Sends POST /claims/drafts/{id}/prepare-creation -> main.py -> claim_threads.py -> MCP create_claim -> Opera :8001
 async function creationReply(turn, message) {
-  window.agentUI?.setAgentStatus("Creating claim…", "working");
-  window.agentUI?.beginTrace("Creating claim via MCP");
-  window.agentUI?.addTraceStep("Validating line item & invoking create_claim", "mcp.create_claim");
-  const result = await post(
-    turn.url + "/prepare-creation",
-    JSON.stringify({ revision: turn.revision, decision: "approve", message }),
-    { "Content-Type": "application/json" },
+  window.agentUI?.setAgentStatus("Creating claim…", "working"); // Show "Creating claim…" in the top status pill
+  window.agentUI?.beginTrace("Creating claim via MCP"); // Open a new collapsible activity trace in the chat
+  window.agentUI?.addTraceStep("Validating line item & invoking create_claim", "mcp.create_claim"); // Log the MCP create_claim step inside the trace
+  const result = await post( // Send the approval (and optional line-item message) to the backend
+    turn.url + "/prepare-creation", // Endpoint: /claims/drafts/<draft_id>/prepare-creation
+    JSON.stringify({ revision: turn.revision, decision: "approve", message }), // Current draft revision + "approve" + user message
+    { "Content-Type": "application/json" }, // Tell server the body is JSON
   );
-  window.agentUI?.endTrace("done", result.created ? "Claim created in backend" : "Line item clarification");
-  if (policyTurn === turn) {
-    turn.field = result.created ? "created" : "creation";
-    if (result.created) {
-      window.agentUI?.renderCheckCard("Claim Created", "submitted to backend", "ok", result.message);
-      window.agentUI?.setAgentStatus("Completed", "done");
-    } else {
-      chatLine("assistant", result.message);
-      window.agentUI?.setAgentStatus("Needs input", "attention");
+  window.agentUI?.endTrace("done", result.created ? "Claim created in backend" : "Line item clarification"); // Mark the trace finished
+  if (policyTurn === turn) { // Only update UI if the user hasn't switched to a different draft meanwhile
+    turn.field = result.created ? "created" : "creation"; // If created -> lock as "created"; if backend asked a question -> set "creation" so next chat reply goes to handlePolicyReply()
+    if (result.created) { // Backend successfully inserted the real claim in Opera (:8001)
+      window.agentUI?.renderCheckCard("Claim Created", "submitted to backend", "ok", result.message); // Show green "Claim Created" card in chat
+      window.agentUI?.setAgentStatus("Completed", "done"); // Set top status pill to "Completed"
+    } else { // Backend needs more info (e.g., missing line-item description)
+      chatLine("assistant", result.message); // Print the agent's follow-up question in chat
+      window.agentUI?.setAgentStatus("Needs input", "attention"); // Set top status pill to "Needs input"
     }
   }
 }
 
+// Main entry point after an agent turn finishes (triggered by review.js via "expense:turn" event).
+// Renders cards + assistant reply + quick chips, then shows the right checkpoint buttons for session_status.
 function renderUnifiedTurn(turnData) {
   policyTurn = null;
   if (!turnData?.draft) return;
@@ -219,6 +242,8 @@ function renderUnifiedTurn(turnData) {
   }
 }
 
+// Restores conversation messages, policy cards, and pending checkpoint buttons when reopening a draft
+// (triggered by review.js:showDraft via "expense:draft" event).
 async function restoreDraftThread(current) {
   policyTurn = null;
   if (!current) return;
@@ -285,19 +310,22 @@ async function restoreDraftThread(current) {
   }
 }
 
-document.addEventListener("expense:turn", (event) => renderUnifiedTurn(event.detail));
-document.addEventListener("expense:draft", (event) => restoreDraftThread(event.detail));
+// Event bridge from review.js -> policy.js
+document.addEventListener("expense:turn", (event) => renderUnifiedTurn(event.detail)); // Runs when review.js finishes /agent/turn/stream and sends turn data
+document.addEventListener("expense:draft", (event) => restoreDraftThread(event.detail)); // Runs when review.js loads/reopens an existing draft
 
+// Called first inside review.js conversationForm submit handler (review.js -> handlePolicyReply).
+// Intercepts your chat message ONLY when the agent is waiting for a line-item description during claim creation.
 async function handlePolicyReply(message) {
-  const turn = policyTurn;
-  if (!turn || turn.field !== "creation") return false;
-  chatLine("employee", message);
-  messageInput.value = "";
-  window.agentUI?.autoResizeTextarea();
+  const turn = policyTurn; // Grab the current active policy/creation turn state in memory
+  if (!turn || turn.field !== "creation") return false; // Not waiting for a line-item answer? Return false so review.js runs the normal /agent/turn/stream chat flow
+  chatLine("employee", message); // Show your typed line-item reply in the chat thread
+  messageInput.value = ""; // Clear the chat input box
+  window.agentUI?.autoResizeTextarea(); // Shrink the chat input box back to default height
   try {
-    await creationReply(turn, message);
+    await creationReply(turn, message); // Send your reply to POST /claims/drafts/{id}/prepare-creation to create the claim
   } catch (error) {
-    chatLine("assistant", error.message);
+    chatLine("assistant", error.message); // If claim creation throws an error, display it as an assistant message
   }
-  return true;
+  return true; // Tell review.js we handled this submit, so it stops and does NOT call /agent/turn/stream
 }

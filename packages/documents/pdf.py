@@ -1,3 +1,7 @@
+"""PDF validation and embedded-text extraction using pypdf.
+
+Called by: packages/documents/formats.py:validate_receipt() on every PDF upload.
+"""
 from typing import BinaryIO
 
 from pypdf import PdfReader

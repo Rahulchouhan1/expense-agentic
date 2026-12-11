@@ -1,4 +1,12 @@
-"""Repository for opera_expense_claim, line items, attachments, and history."""
+"""Repository for opera_expense_claim, line items, attachments, and history.
+
+Called by: apps/api/services/claim_service.py (inside a SQLAlchemy transaction from db.py:get_db).
+Writes directly to Opera PostgreSQL tables:
+  - opera_expense_claim
+  - opera_expense_claim_line_items
+  - opera_expense_claim_attachments
+  - opera_expense_claim_history
+"""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
@@ -37,6 +45,7 @@ def create_claim_atomic(
     """Insert claim header, line items, attachments, and history in one transaction."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
 
+    # Insert the claim header row first to get its auto-generated ID, then format EXP-YYYY-MM-XXXXXX
     claim_row = session.execute(
         text(
             """
@@ -92,6 +101,7 @@ def create_claim_atomic(
         {"claim_number": claim_number, "claim_id": claim_id},
     )
 
+    # Insert each expense line item linked to the new claim ID
     for item in payload.line_items:
         session.execute(
             text(
@@ -121,6 +131,7 @@ def create_claim_atomic(
             },
         )
 
+    # Insert attachment file pointers (bucket, folder path, bill receipt ID)
     att = payload.attachments
     session.execute(
         text(
@@ -151,6 +162,7 @@ def create_claim_atomic(
         },
     )
 
+    # Record the initial "created" audit trail entry
     insert_history(
         session,
         claim_id=claim_id,
@@ -260,6 +272,7 @@ def update_claim_fields(
     if not row:
         return None
 
+    # Record the initial "created" audit trail entry
     insert_history(
         session,
         claim_id=claim_id,
@@ -301,6 +314,7 @@ def transition_claim_status(
     if not row:
         return None
 
+    # Record the initial "created" audit trail entry
     insert_history(
         session,
         claim_id=claim_id,

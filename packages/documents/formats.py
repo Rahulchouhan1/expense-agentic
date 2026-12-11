@@ -1,3 +1,9 @@
+"""File-type detection (by magic bytes) and image/PDF safety validation.
+
+Called by:
+  - apps/api/main.py:receive_receipt() on upload & read_saved_receipt() before OCR
+  - apps/api/main.py:get_draft_receipt() when streaming file back to browser
+"""
 from typing import BinaryIO, Literal
 
 from PIL import Image
@@ -10,6 +16,7 @@ JPEG_SIGNATURE = b"\xff\xd8\xff"
 MAX_IMAGE_PIXELS = 25_000_000
 
 
+# Reads the first 8 bytes (not filename extension) to verify PDF, PNG, or JPEG
 def detect_receipt_type(source: BinaryIO) -> ReceiptMediaType:
     source.seek(0)
     header = source.read(8)
@@ -23,6 +30,7 @@ def detect_receipt_type(source: BinaryIO) -> ReceiptMediaType:
     raise ValueError("Upload a PDF, PNG, or JPEG receipt.")
 
 
+# Validates PDF structure or checks image dimensions (<= 25 MP, non-animated, readable)
 def validate_receipt(source: BinaryIO) -> None:
     media_type = detect_receipt_type(source)
     if media_type == "application/pdf":

@@ -1,4 +1,13 @@
-"""MCPServer exposing Database Tools, API Tools, Resources, Prompts, and Audit Logging."""
+"""MCPServer exposing Database Tools, API Tools, Resources, Prompts, and Audit Logging.
+
+Where this sits in the flow:
+  Main app (:8000) / Worker (apps/worker/mcp_client.py)
+    -> launches or connects to THIS MCP server (`python -m apps.mcp.server`)
+    -> Read-only DB tools (get_claim_details, check_duplicate, get_expense_policy_options, get_expense_policy)
+       query PostgreSQL using apps/mcp/config.py:get_read_only_session() + apps/mcp/db_queries.py
+    -> Mutation/status API tools (create_claim, get_claim_status, submit_claim, update_claim)
+       call the Opera Backend (:8001) over HTTP via apps/mcp/api_tools.py:BackendAPIClient
+"""
 from __future__ import annotations
 
 import asyncio
@@ -30,6 +39,7 @@ from apps.mcp.schemas import (
 )
 
 
+# Keeps one HTTP client per asyncio event loop so MCP API tools reuse keep-alive connections to :8001
 _CLIENTS_BY_LOOP: dict[int, BackendAPIClient] = {}
 
 
@@ -47,6 +57,7 @@ def get_backend_api_client() -> BackendAPIClient:
     return client
 
 
+# Registers all MCP resources, prompts, read-only DB tools, and HTTP API tools on one MCPServer instance
 def create_mcp_server(name: str | None = None) -> MCPServer:
     """Create and configure MCPServer with expense tools, policy resource, and triage prompt."""
     server_name = name or os.getenv("MCP_SERVER_NAME") or "expense-mcp"
@@ -322,6 +333,7 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
     return server
 
 
+# Create the module-level server and run over stdio (default, spawned by main app) or streamable-http (:8002)
 mcp = create_mcp_server()
 
 if __name__ == "__main__":

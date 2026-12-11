@@ -1,4 +1,11 @@
-"""Resilient async MCP Client connecting the Expense Agent to apps/mcp."""
+"""Resilient async MCP Client connecting the Expense Agent to apps/mcp.
+
+Where this sits in the flow:
+  - agent_turn.py calls get_shared_mcp_pool() (SharedMCPPool) so the main FastAPI server keeps one
+    reusable MCP subprocess/connection per event loop instead of spawning Python on every chat turn.
+  - policy_review.py uses `async with ExpenseMCPClient()` for direct policy/duplicate calls.
+  - Supports stdio (default: spawns `python -m apps.mcp.server`) or streamable-http (`http://127.0.0.1:8002/mcp`).
+"""
 from __future__ import annotations
 
 import asyncio
@@ -46,6 +53,7 @@ class ExpenseMCPClient:
         settings = self._settings or get_worker_mcp_settings()
         return settings.MCP_CLIENT_TIMEOUT_SECONDS
 
+    # Opens the MCP transport (stdio subprocess or HTTP) and completes the MCP handshake
     async def __aenter__(self) -> "ExpenseMCPClient":
         if self._injected_session is not None:
             self._session = self._injected_session
@@ -181,6 +189,8 @@ class _LoopMCPWorker:
                 pass
         self._task = None
 
+    # Dedicated background task loop holding one live MCP client + cached tool list;
+    # auto-reconnects if the MCP stdio pipe or stream closes unexpectedly.
     async def _run(self) -> None:
         client: ExpenseMCPClient | None = None
         tools_cache: list[dict[str, Any]] | None = None

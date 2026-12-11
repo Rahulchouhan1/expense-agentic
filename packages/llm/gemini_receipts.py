@@ -1,3 +1,9 @@
+"""Gemini receipt vision adapter (fallback OCR reader & shared Gemini client factory).
+
+Called by:
+  - apps/api/main.py:read_saved_receipt() (when Groq is unset or fails)
+  - packages/llm/claim_text.py & packages/llm/tool_agent.py (via open_gemini_client)
+"""
 import os
 import time
 from collections.abc import Iterator
@@ -24,6 +30,7 @@ class _AskedReceiptFields(ReceiptFields):
     total: TotalEvidence | None
 
 
+# Reads GEMINI_API_KEY / GEMINI_MODEL from env or .env and yields a configured genai.Client
 @contextmanager
 def open_gemini_client() -> Iterator[tuple[genai.Client, str]]:
     settings = dotenv_values(ENV_FILE)
@@ -36,6 +43,9 @@ def open_gemini_client() -> Iterator[tuple[genai.Client, str]]:
         yield client, model
 
 
+# LLM PROMPT #1B (Receipt Vision OCR — Gemini fallback if Groq is unset/unavailable):
+# WHEN SENT: Same triggers as Groq above (first receipt attach, /extract, /review, or replacement) when Groq isn't used.
+# WHAT IS SENT: Raw PDF/PNG/JPEG bytes + the extraction prompt below -> returns ReceiptFields JSON.
 def read_receipt_fields(
     receipt_bytes: bytes, *, media_type: ReceiptMediaType = "application/pdf"
 ) -> ReceiptFields:
@@ -47,7 +57,7 @@ def read_receipt_fields(
                         model=model,
                         contents=[
                             types.Part.from_bytes(data=receipt_bytes, mime_type=media_type),
-                            "Extract receipt fields from this single page. "
+                            "Extract receipt fields from this single page. "  # Prompt sent alongside the receipt bytes
                             "Use vendor for the seller or service provider and payee_name for "
                             "the person or company paid. Use employee_name only for a named employee. "
                             "Keep these roles separate and omit names whose role is unclear. "

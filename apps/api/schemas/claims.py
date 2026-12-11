@@ -1,4 +1,9 @@
-"""Pydantic v2 request and response contracts for Expense Claim APIs."""
+"""Pydantic v2 request and response contracts for Expense Claim APIs (Opera Backend :8001).
+
+Shared between:
+  - apps/api/claim_threads.py (builds CreateClaimRequest when preparing claim creation)
+  - apps/api/routes/claims.py & services/claim_service.py (validates incoming requests & shapes responses)
+"""
 from __future__ import annotations
 
 from datetime import date

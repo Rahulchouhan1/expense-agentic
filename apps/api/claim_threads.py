@@ -1,3 +1,15 @@
+"""Policy conversation thread persistence and final Opera claim creation.
+
+Where this sits in the flow:
+  - agent_turn.py calls read_thread() to load/save per-revision policy inputs & chat history.
+  - main.py:/claims/drafts/{id}/prepare-creation calls prepare_creation() when the user clicks
+    "Approve creation":
+      1) Re-runs check_policy() to verify rules/budget still pass
+      2) Ensures a line_item description is available (via preset or LLM ask_creation_question)
+      3) Reserves a creation lock in PostgreSQL (reserve_creation) to prevent duplicate claims
+      4) Calls MCP tool "create_claim" -> apps/mcp/api_tools.py -> Opera Backend (:8001/claims)
+      5) Stores the created claim_id in expense_claim_policy_threads (store_creation)
+"""
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
@@ -24,6 +36,7 @@ class ThreadUpdate(BaseModel):
     answer: EmployeeMessage | None = None
 
 
+# Reads all saved policy thread rows (one per draft revision) from expense_claim_policy_threads
 def read_thread(draft_id: UUID) -> list[dict]:
     with connect() as db:
         return db.execute(
@@ -32,6 +45,7 @@ def read_thread(draft_id: UUID) -> list[dict]:
         ).fetchall()
 
 
+# Upserts policy state inputs & appends messages for a draft revision (guards against stale revision)
 def save_thread(draft_id: UUID, update: ThreadUpdate) -> None:
     inputs = {key: value for key, value in update.inputs.items() if key != "creation"}
     messages = [
@@ -60,8 +74,12 @@ class CreationIntake(BaseModel):
     line_item: EmployeeMessage | None = None
 
 
+# LLM PROMPT #3 (Line-Item Preparation at Claim Creation):
+# WHEN SENT: ONLY when user clicks "Approve creation" (prepare_creation -> here) AND `state["line_item"]` is NOT already saved.
+#            If the user already gave a line item (or answered in chat), this LLM call is skipped.
+# WHAT IS SENT: Instruction below + context JSON (confirmed expense type/group, receipt OCR pages, chat history, employee_reply).
 def ask_creation_question(context: dict) -> CreationIntake:
-    return read_claim_text(
+    return read_claim_text(  # Calls Groq (or Gemini fallback) in packages/llm/claim_text.py
         "Prepare this reviewed expense for the provided create_claim tool. "
         "The expense type and group are already confirmed. Keep them fixed. "
         "Your only output is a line item description based on employee answers or receipt evidence. "
@@ -71,38 +89,42 @@ def ask_creation_question(context: dict) -> CreationIntake:
     )
 
 
+# Main orchestrator for Checkpoint #2 ("Approve creation"):
+# Called from main.py:prepare_claim_creation() (POST /claims/drafts/{draft_id}/prepare-creation).
+# Validates draft confirmation, re-checks policy, resolves line_item, calls create_reviewed_claim() -> MCP -> Opera (:8001),
+# and saves the result back into expense_claim_policy_threads.
 async def prepare_creation(
-    draft: DraftResponse,
-    reply: EmployeeMessage | None,
+    draft: DraftResponse,  # Current confirmed draft loaded from expense_claim_drafts
+    reply: EmployeeMessage | None,  # Optional user text (e.g. a line-item description typed in chat)
     *,
-    user: AuthenticatedUser | None = None,
+    user: AuthenticatedUser | None = None,  # Logged-in user (supplies creator_fields & branch permissions)
 ) -> str:
-    threads = await run_in_threadpool(read_thread, draft.id)
-    thread = next((item for item in threads if item["revision"] == draft.revision), None)
-    if thread is None:
-        raise DraftConflict("Confirm the current draft before preparing claim creation.")
-    pool = get_shared_mcp_pool()
-    tools = await pool.list_tools_for_llm()
-    tool = next((item for item in tools if item["name"] == "create_claim"), None)
-    if tool is None:
-        raise VisionUnavailable("The create_claim tool is unavailable.")
-    creator = user.creator_fields() if user is not None else get_settings().development_claim_creator()
-    state = thread["state"]
-    previous = state.get("creation")
-    if previous and previous.get("message") != "Expense Backend request failed: All connection attempts failed":
-        return previous["message"]
-    inputs = PolicyInput.model_validate({**state, "revision": draft.revision})
-    if user is not None and not user.can_access_branch(inputs.branch_id):
+    threads = await run_in_threadpool(read_thread, draft.id)  # Load all saved thread rows for this draft from PostgreSQL
+    thread = next((item for item in threads if item["revision"] == draft.revision), None)  # Find the row matching the confirmed revision
+    if thread is None:  # If no confirmed thread exists at this revision...
+        raise DraftConflict("Confirm the current draft before preparing claim creation.")  # ...stop with 409 so user confirms first
+    pool = get_shared_mcp_pool()  # Get the shared MCP connection pool (talks to apps/mcp/server.py)
+    tools = await pool.list_tools_for_llm()  # Ask MCP for its registered tool schemas
+    tool = next((item for item in tools if item["name"] == "create_claim"), None)  # Find the "create_claim" MCP tool definition
+    if tool is None:  # If MCP doesn't expose create_claim...
+        raise VisionUnavailable("The create_claim tool is unavailable.")  # ...stop with 503
+    creator = user.creator_fields() if user is not None else get_settings().development_claim_creator()  # Build creator metadata (email, role, staff_id, employee_code)
+    state = thread["state"]  # Grab saved policy state dict (expense_id, branch_id, receipt_date, line_item, etc.)
+    previous = state.get("creation")  # Check if a claim creation result was already saved earlier for this revision
+    if previous and previous.get("message") != "Expense Backend request failed: All connection attempts failed":  # Idempotency guard: if already tried/created (and not a transient connect error)...
+        return previous["message"]  # ...return the saved message instead of creating a duplicate claim
+    inputs = PolicyInput.model_validate({**state, "revision": draft.revision})  # Validate required policy fields (expense_id, branch_id, receipt_date)
+    if user is not None and not user.can_access_branch(inputs.branch_id):  # Ensure the logged-in user is allowed to claim for this branch
         return "You are not authorized to raise a claim for the selected branch."
-    result = await check_policy(draft, inputs)
-    if not result.budget or result.budget.status not in ("within_budget", "exception_required"):
+    result = await check_policy(draft, inputs)  # Re-run deterministic policy, duplicate, and budget checks before writing to Opera
+    if not result.budget or result.budget.status not in ("within_budget", "exception_required"):  # Must still be within budget or approved/flagged for budget exception
         return "The reviewed claim no longer clears policy, duplicate and budget checks. Review the draft again."
-    if not result.expense_group or not result.expense_name:
+    if not result.expense_group or not result.expense_name:  # Opera requires both expense_group and expense_type on line items
         return "The expense catalog needs a group and type for this expense before I can create the claim."
-    preset_line_item = str(state.get("line_item") or "").strip() or None
-    if preset_line_item:
-        line_item = preset_line_item
-    else:
+    preset_line_item = str(state.get("line_item") or "").strip() or None  # Check if agent_turn.py already saved a line_item during chat
+    if preset_line_item:  # If line_item is already known...
+        line_item = preset_line_item  # ...use it directly (skip LLM call)
+    else:  # Otherwise ask the text LLM (packages/llm/claim_text.py) to extract a line_item from receipt/chat/reply
         decision = await run_in_threadpool(ask_creation_question, {
             "confirmed_expense_type": result.expense_name,
             "confirmed_expense_group": result.expense_group,
@@ -113,23 +135,24 @@ async def prepare_creation(
             "conversation": [message.model_dump() for message in draft.messages] + thread["messages"],
             "employee_reply": reply,
         })
-        line_item = decision.line_item
+        line_item = decision.line_item  # Will be None if neither receipt nor user reply gave a clear description
 
-    if not creator:
+    if not creator:  # Safety check: cannot create an Opera claim without an authenticated creator profile
         answer = "Claim creation requires an authenticated employee profile."
-    elif not line_item:
-        answer = f"What should the line item say for {result.expense_name}?"
-    else:
+    elif not line_item:  # If line_item is still missing...
+        answer = f"What should the line item say for {result.expense_name}?"  # ...ask the user in chat (policy.js keeps turn.field = "creation")
+    else:  # All checks & fields ready -> call create_reviewed_claim() -> MCP create_claim -> Opera Backend (:8001/claims)
         attachments = state.get("attachments") if isinstance(state.get("attachments"), dict) else None
         answer = await create_reviewed_claim(
             draft, inputs, result, creator, line_item, attachments=attachments,
         )
-    await run_in_threadpool(save_thread, draft.id, ThreadUpdate(
+    await run_in_threadpool(save_thread, draft.id, ThreadUpdate(  # Persist the creation outcome & messages into expense_claim_policy_threads
         revision=draft.revision, inputs=state, message=reply or "Approve creation", answer=answer[:1500],
     ))
-    return answer
+    return answer  # Returned to main.py:prepare_claim_creation() -> sent to policy.js:creationReply()
 
 
+# Atomically writes a pending "creation" marker in PostgreSQL so two clicks cannot create two claims
 def reserve_creation(draft: DraftResponse) -> bool:
     with connect() as db:
         active = db.execute(
@@ -149,6 +172,7 @@ def reserve_creation(draft: DraftResponse) -> bool:
         ).rowcount == 1
 
 
+# Persists the final claim_id and backend message after MCP create_claim finishes
 def store_creation(draft: DraftResponse, result: ClaimMutationToolResult, message: str) -> None:
     with connect() as db:
         db.execute(
@@ -158,6 +182,8 @@ def store_creation(draft: DraftResponse, result: ClaimMutationToolResult, messag
         )
 
 
+# Builds CreateClaimRequest and invokes the MCP "create_claim" tool -> Opera Backend (:8001/claims).
+# If the Opera Backend is offline (backend_connection_failed), clears the reservation so the user can retry.
 async def create_reviewed_claim(
     draft: DraftResponse, inputs: PolicyInput, result: PolicyReview, creator: dict, line_item: str,
     *, attachments: dict | None = None,

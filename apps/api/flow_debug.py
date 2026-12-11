@@ -1,4 +1,9 @@
-"""Local, opt-in debugger stops for the expense claim workflow."""
+"""Local, opt-in debugger stops for the expense claim workflow.
+
+How to use:
+  Set $env:EXPENSE_DEBUG_FLOW="all" (or comma-separated stage names like "upload,policy_result")
+  before starting uvicorn (without --reload). Execution pauses in pdb at each stage.
+"""
 import os
 import pdb
 import sys

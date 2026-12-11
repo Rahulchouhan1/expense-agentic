@@ -1,4 +1,10 @@
-"""Read-only SQL queries for MCP Database Tools and API read endpoints."""
+"""Read-only SQL queries for MCP Database Tools and API read endpoints.
+
+Called by:
+  - apps/mcp/server.py (MCP read tools)
+  - apps/api/repositories/claims_repo.py & policy_repo.py (Opera backend reuses the same queries)
+All functions accept a SQLAlchemy Session and perform SELECT queries only.
+"""
 from __future__ import annotations
 
 from datetime import date
@@ -261,6 +267,7 @@ def fetch_expense_policy(
         ],
     )
 
+# Returns active expense types (expense_master) and active branches (opera_branch) for dropdowns & LLM matching
 def list_policy_options(session: Session) -> PolicyOptions:
     expenses = session.execute(text("""
         SELECT expense_id AS id, expense_name AS name FROM expense_master

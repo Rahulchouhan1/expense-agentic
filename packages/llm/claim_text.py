@@ -1,4 +1,8 @@
-"""Structured claim text requests using the configured provider."""
+"""Structured claim text requests using the configured provider.
+
+Called by: apps/api/claim_threads.py:ask_creation_question() (generates line-item text if missing).
+Flow: Uses Groq JSON mode first if GROQ_API_KEY is set, otherwise uses Gemini structured output.
+"""
 import json
 from typing import TypeVar
 

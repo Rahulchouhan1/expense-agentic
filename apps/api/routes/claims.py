@@ -1,4 +1,8 @@
-"""FastAPI routes for expense claim preview, creation, status, submit, and update."""
+"""FastAPI routes for expense claim preview, creation, status, submit, and update.
+
+Mounted onto apps/api/opera_app.py (port 8001) and called by apps/mcp/api_tools.py.
+Every endpoint requires X-Internal-Token (if INTERNAL_API_SECRET is configured in .env).
+"""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
@@ -23,6 +27,7 @@ from apps.api.services.claim_service import (
 )
 from packages.domain.rules import ClaimEvidence, preview
 
+# Guards internal backend endpoints with a shared secret so external callers can't hit :8001 directly
 def verify_internal_token(
     x_internal_token: str | None = Header(default=None, alias="X-Internal-Token"),
 ) -> None:
@@ -33,6 +38,7 @@ def verify_internal_token(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal service token.")
 
 
+# Mounts all routes under /claims/* and enforces verify_internal_token on every route
 router = APIRouter(prefix="/claims", tags=["claims"], dependencies=[Depends(verify_internal_token)])
 
 

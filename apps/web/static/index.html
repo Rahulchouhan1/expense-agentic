@@ -1,4 +1,10 @@
 <!doctype html>
+<!--
+  MAIN WEB UI (served by GET / in apps/api/main.py)
+  Scripts loaded in order:
+    1. /receipt-ui/review.js -> Auth login, receipt upload, chat streaming (/agent/turn/stream), inspector tabs
+    2. /receipt-ui/policy.js -> Renders policy/budget cards, quick-pick chips, and Confirm/Approve buttons
+-->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,6 +15,7 @@
   <script src="/receipt-ui/policy.js" defer></script>
 </head>
 <body>
+  <!-- SCREEN 1: Login screen (shown first until GET /auth/me or POST /auth/login succeeds in review.js) -->
   <section class="auth-screen" id="auth-screen" aria-label="Sign in" hidden>
     <div class="auth-card">
       <div class="auth-brand">
@@ -33,7 +40,9 @@
     </div>
   </section>
 
+  <!-- SCREEN 2: Main 3-column Workspace (unhidden after login by review.js:applyAuthenticatedUser) -->
   <div class="app-shell" id="app-shell" hidden>
+    <!-- LEFT SIDEBAR: New session button, Recent draft list (/claims/drafts), User profile + Branch switcher -->
     <aside class="sidebar" id="sidebar" aria-label="Agent sessions and pipeline">
       <div class="sidebar-header">
         <div class="brand">
@@ -77,6 +86,7 @@
       </div>
     </aside>
 
+    <!-- CENTER WORKSPACE: Header + Agent Chat Panel (or Manual Mode Form) -->
     <main class="workspace-main">
       <header class="thread-header">
         <div class="thread-header-left">
@@ -92,6 +102,7 @@
         </div>
       </header>
 
+      <!-- CHAT MODE PANEL: message thread + starter prompt chips + file/message composer -->
       <section id="conversation-panel" class="conversation-panel" aria-label="Claim agent workspace">
         <div class="thread-scroll" id="thread-scroll">
           <div class="empty-state" id="empty-state">
@@ -144,6 +155,7 @@
         </form>
       </section>
 
+      <!-- MANUAL MODE PANEL (toggled by "Enter details manually" button -> calls POST /receipts & /review) -->
       <section id="manual-panel" class="manual-panel" hidden aria-label="Manual claim check">
         <div class="manual-intro">
           <h2>Manual receipt check</h2>
@@ -179,6 +191,7 @@
       </section>
     </main>
 
+    <!-- RIGHT INSPECTOR PANEL: 3 tabs showing Extracted OCR fields, Original Receipt preview, and Policy/MCP checks -->
     <aside class="inspector" id="inspector-panel" aria-label="Evidence and policy inspector">
       <div class="inspector-header">
         <div class="inspector-tabs" role="tablist" aria-label="Inspector views">

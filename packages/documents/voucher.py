@@ -1,3 +1,10 @@
+"""Page-by-page receipt field extraction (local embedded PDF text + AI vision fallback/merge).
+
+Where this sits in the flow:
+  Called by: apps/api/main.py:read_saved_receipt() for multi-page or single-page PDFs.
+  Defines ReceiptFields / PageReceipt schemas stored in PostgreSQL (expense_claim_drafts.pages)
+  and displayed in the UI "Extracted" tab (apps/web/static/review.js).
+"""
 from concurrent.futures import ThreadPoolExecutor
 import re
 from collections.abc import Callable
@@ -53,6 +60,7 @@ class PageReceipt(ReceiptFields):
     source: Literal["embedded_text", "gemini", "groq", "mixed", "unreadable"]
 
 
+# Deterministic regex/label parser for digital PDFs with clean embedded text (e.g. "Vendor: ABC", "Total: 500")
 def find_embedded_fields(text: str) -> ReceiptFields:
     lines = text.splitlines()
     totals = [
@@ -80,6 +88,7 @@ def find_embedded_fields(text: str) -> ReceiptFields:
     )
 
 
+# Extracts one PDF page: combines local embedded text fields with AI vision fields (Groq/Gemini)
 def _extract_single_page(
     page_number: int,
     page_text: str,
@@ -104,6 +113,7 @@ def _extract_single_page(
     return PageReceipt(page_number=page_number, source=method, **embedded, **vision)
 
 
+# Splits a PDF into individual 1-page PDFs and extracts up to 4 pages in parallel via ThreadPoolExecutor
 def extract_voucher_fields(
     source: BinaryIO, read_with_vision: Callable[[bytes], ReceiptFields],
     *, vision_source: Literal["gemini", "groq"] = "gemini",

@@ -1,4 +1,8 @@
-"""Async HTTP client and API Tool handlers calling the Expense Backend."""
+"""Async HTTP client and API Tool handlers calling the Expense Backend (:8001).
+
+Called by: apps/mcp/server.py (when create_claim, get_claim_status, submit_claim, or update_claim tool runs).
+Attaches X-Trace-Id and X-Internal-Token headers, and handles timeouts/retries cleanly.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -35,6 +39,7 @@ class BackendAPIClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    # Shared HTTP request helper: attaches trace ID & internal auth secret, retries transient 502/503/504 errors if safe
     async def _request(
         self,
         method: str,

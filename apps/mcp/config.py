@@ -1,4 +1,8 @@
-"""Configuration and read-only SQLAlchemy session factory for apps/mcp."""
+"""Configuration and read-only SQLAlchemy session factory for apps/mcp.
+
+Used by: apps/mcp/server.py to guarantee DB tools can NEVER write to PostgreSQL
+(enforced via PostgreSQL default_transaction_read_only=on + SET TRANSACTION READ ONLY + rollback).
+"""
 from __future__ import annotations
 
 from collections.abc import Generator

@@ -1,3 +1,4 @@
+-- Migration 004: Durable workflow runs, hash-chained step logs, and receipt fingerprint tables.
 CREATE TABLE IF NOT EXISTS expense_agent_runs (
     run_id uuid PRIMARY KEY,
     draft_id uuid NOT NULL REFERENCES expense_claim_drafts(id),

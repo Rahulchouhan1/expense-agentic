@@ -1,3 +1,10 @@
+"""PostgreSQL connection helper using psycopg3 (used for drafts, chat threads, and IAM auth tables).
+
+Where this sits in the flow:
+  - Used by auth.py, claim_drafts.py, claim_threads.py, agent_turn.py
+  - Reads DATABASE_URL from OS env or root .env
+  - Translates missing/invalid config or missing tables into DatabaseUnavailable (HTTP 503 in main.py)
+"""
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,6 +21,7 @@ class DatabaseUnavailable(RuntimeError):
     pass
 
 
+# Context manager that opens a short-lived PostgreSQL connection returning dict rows
 @contextmanager
 def connect() -> Iterator[psycopg.Connection[DictRow]]:
     url = os.getenv("DATABASE_URL") or dotenv_values(ENV_FILE).get("DATABASE_URL")

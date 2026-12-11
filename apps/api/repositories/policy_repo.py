@@ -1,4 +1,9 @@
-"""Repository for expense policy, budget evaluation, and status views."""
+"""Repository for expense policy, budget evaluation, and status views.
+
+Called by:
+  - apps/api/policy_review.py (uses fiscal_year_for)
+  - apps/api/services/claim_service.py (evaluates budget/approver on create & reads status view)
+"""
 from __future__ import annotations
 
 from sqlalchemy import text

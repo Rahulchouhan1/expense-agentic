@@ -1,4 +1,8 @@
-"""SQLAlchemy engine and transactional session dependency."""
+"""SQLAlchemy engine and transactional session dependency.
+
+Used by the Opera Claim Backend (apps/api/opera_app.py -> routes/claims.py -> repositories/*.py)
+to read/write Opera tables (opera_expense_claim, opera_budget, iam_users, etc.).
+"""
 from __future__ import annotations
 
 from collections.abc import Generator

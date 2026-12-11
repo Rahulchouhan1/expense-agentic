@@ -1,4 +1,9 @@
-"""Intake triage, document role classification, prompt-injection detection, and perceptual hashing."""
+"""Intake triage, document role classification, prompt-injection detection, and perceptual hashing.
+
+Called by:
+  - apps/api/agent_turn.py:_scan_prompt_injection() (checks user message & receipt evidence before LLM runs)
+  - packages/documents/reflection.py (uses detect_prompt_injection)
+"""
 from __future__ import annotations
 
 import hashlib
