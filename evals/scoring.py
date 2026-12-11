@@ -18,9 +18,10 @@ def _money(value: str | None) -> Decimal | None:
 
 
 def _day(value: str | None) -> str | None:
-    for fmt in ("%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+    cleaned = re.sub(r"\s+\d{1,2}:\d{2}(?::\d{2})?$", "", (value or "").strip())
+    for fmt in ("%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%m-%y", "%d.%m.%y"):
         try:
-            return datetime.strptime((value or "").strip(), fmt).date().isoformat()
+            return datetime.strptime(cleaned, fmt).date().isoformat()
         except ValueError:
             continue
     return None

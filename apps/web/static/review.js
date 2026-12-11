@@ -958,7 +958,7 @@ function startAnotherDraft() {
   attachButton.setAttribute("aria-label", attachButton.title);
   attachButton.querySelector(".attach-label").textContent = "Attach receipt";
   setAttachmentChip("");
-  sendButton.textContent = "Start claim";
+  sendButton.textContent = "Send reply";
   messageInput.placeholder = "Describe your expense (e.g., Raise a travel expense for ₹1,850) or drop a receipt…";
   threadTitle.textContent = "New Expense Claim";
   draftSummary.hidden = true;

@@ -8,19 +8,20 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from google.genai.models import Models
 
-from apps.api import main, policy_review
-from apps.api.claim_drafts import DraftMessage, DraftState, draft_response
+from apps.api import agent_turn, main, policy_review
+from apps.api.auth import AuthenticatedUser
+from apps.api.claim_drafts import DraftState, draft_response
 from apps.mcp.server import create_mcp_server
-from apps.worker import agent_runner
 from apps.worker.mcp_client import MCPToolResponse
-from packages.llm.claim_messages import interpret_claim_message
 
 
 class FakeMCP:
@@ -42,8 +43,18 @@ class FakeMCP:
         args = arguments or {}
         self.calls.append(name)
         if name == "get_expense_policy_options":
-            data = {key: [{"id": i["id"], "name": i["name"]} for i in self.catalog[key]]
-                    for key in ("expenses", "branches")}
+            branches = self.catalog["branches"]
+            if len(branches) > 25:
+                keep_ids = {self.case["expected"].get("branch_id")} | {
+                    c.get("branch_id") for c in self.case.get("existing_claims", [])
+                }
+                kept = [b for b in branches if b["id"] in keep_ids]
+                extras = [b for b in branches if b["id"] not in keep_ids][: max(0, 20 - len(kept))]
+                branches = kept + extras
+            data = {
+                "expenses": [{"id": i["id"], "name": i["name"]} for i in self.catalog["expenses"]],
+                "branches": [{"id": i["id"], "name": i["name"]} for i in branches],
+            }
         elif name == "get_expense_policy":
             expense = next((e for e in self.catalog["expenses"] if e["name"] == args.get("expense_type")), None)
             data = {"found": False, "expense_name": str(args.get("expense_type"))}
@@ -97,28 +108,109 @@ async def run_case(case: dict, receipt: bytes, catalog: dict, tools: list[dict])
     started = time.perf_counter()
     tool_calls: list[str] = []
     model_calls = [0]
-    out: dict = {"agent": "not_run", "agent_tools": []}
+    out: dict[str, Any] = {"agent": "not_run", "agent_tools": []}
 
     def client():
         return FakeMCP(catalog, case, tools, tool_calls)
 
+    drafts: dict[UUID, DraftState] = {}
+    threads: dict[UUID, dict[str, Any]] = {}
+
+    def fake_create_initial_draft(*, receipt_id: UUID, pages: list, user: AuthenticatedUser):
+        state = DraftState(
+            id=uuid4(),
+            receipt_id=receipt_id,
+            pages=pages,
+            user_id=user.user_id,
+            created_by=user.user_name,
+            branch_id=user.effective_branch_id(),
+        )
+        drafts[state.id] = state
+        return draft_response(state, [])
+
+    def fake_get_draft(draft_id: UUID):
+        state = drafts.get(draft_id)
+        return draft_response(state, []) if state else None
+
+    def fake_load_thread_state(draft_id: UUID, revision: int):
+        return dict(threads.get(draft_id, {})), []
+
+    def fake_save_thread_state(
+        draft_id: UUID,
+        revision: int,
+        state: dict[str, Any],
+        *,
+        employee_message: str | None = None,
+        assistant_reply: str | None = None,
+    ) -> None:
+        threads[draft_id] = dict(state)
+
+    def fake_persist_draft_fields(
+        draft_id: UUID,
+        revision: int,
+        *,
+        claimed_paise: int | None = None,
+        category: str | None = None,
+        description: str | None = None,
+        branch_id: int | None = None,
+    ):
+        state = drafts[draft_id]
+        updated = state.model_copy(
+            update={
+                "claimed_paise": claimed_paise if claimed_paise is not None else state.claimed_paise,
+                "category": category if category is not None else state.category,
+                "description": description if description is not None else state.description,
+                "branch_id": branch_id if branch_id is not None else state.branch_id,
+            }
+        )
+        drafts[draft_id] = updated
+        return draft_response(updated, [])
+
+    eval_user = AuthenticatedUser(
+        user_id=1,
+        user_name="eval.runner",
+        full_name="Eval Runner",
+        role_name="admin_manager",
+        roles=["admin_manager"],
+        branches=[],
+        default_branch_id=None,
+        branch_scope="all",
+    )
+    as_of = frozen_clock(date.fromisoformat(case["as_of"]))
+    captured_pages: list = []
+
+    def read_and_capture(rid: str):
+        pages = main.read_saved_receipt(rid)
+        captured_pages.extend(pages)
+        return pages
+
     with TemporaryDirectory() as folder, count_model_calls(model_calls), \
             patch.object(main, "RECEIPT_DIR", Path(folder)), \
             patch.object(policy_review, "ExpenseMCPClient", client), \
-            patch.object(policy_review, "datetime", frozen_clock(date.fromisoformat(case["as_of"]))):
+            patch.object(policy_review, "datetime", as_of), \
+            patch.object(agent_turn, "datetime", as_of), \
+            patch.object(agent_turn, "_create_initial_draft", fake_create_initial_draft), \
+            patch.object(agent_turn, "get_draft", fake_get_draft), \
+            patch.object(agent_turn, "find_draft_for_receipt", lambda _: None), \
+            patch.object(agent_turn, "_load_thread_state", fake_load_thread_state), \
+            patch.object(agent_turn, "_save_thread_state", fake_save_thread_state), \
+            patch.object(agent_turn, "_persist_draft_fields", fake_persist_draft_fields):
         receipt_id = uuid4()
         (Path(folder) / receipt_id.hex).write_bytes(receipt)
 
-        pages = main.read_saved_receipt(receipt_id.hex)
-        changes = interpret_claim_message(case["message"])
-        state = DraftState(
-            id=uuid4(), receipt_id=receipt_id, claimed_paise=changes.claimed_paise,
-            category=changes.category, description=changes.description or "", pages=pages,
-        )
-        draft = draft_response(state, [DraftMessage(revision=1, role="employee", content=case["message"])])
+        turn: dict[str, Any] = {}
+        req = agent_turn.AgentTurnRequest(message=case["message"], receipt_id=receipt_id)
+        async for event in agent_turn.stream_agent_turn(
+            req,
+            eval_user,
+            read_receipt_fn=read_and_capture,
+            mcp_pool=client(),
+        ):
+            if event.get("type") == "result":
+                turn = event["turn"]
 
         def first(field: str):
-            return next((getattr(p, field) for p in pages if getattr(p, field)), None)
+            return next((getattr(p, field) for p in captured_pages if getattr(p, field)), None)
 
         total = first("total")
         out["extracted"] = {
@@ -127,53 +219,37 @@ async def run_case(case: dict, receipt: bytes, catalog: dict, tools: list[dict])
             "number": first("reference_number").value if first("reference_number") else None,
             "vendor": first("vendor").value if first("vendor") else None,
         }
-        out["amount"] = changes.claimed_amount
-        out["flagged"] = bool(agent_runner._inspect_draft_grounding(draft).injection_flags)
-        out["expense_id"] = out["branch_id"] = None
+        draft_data = turn.get("draft") or {}
+        inputs = turn.get("inputs") or {}
+        claimed_paise = draft_data.get("claimed_paise")
+        out["amount"] = f"{Decimal(claimed_paise) / 100:.2f}" if claimed_paise is not None else None
+        out["flagged"] = turn.get("escalation_reason") == "prompt_injection_suspected"
+        out["expense_id"] = inputs.get("expense_id")
+        out["branch_id"] = inputs.get("branch_id") or draft_data.get("branch_id")
+        out["reply"] = turn.get("reply")
 
-        if draft.status != "ready_for_policy":
-            out["outcome"] = "fix" if draft.status == "needs_correction" else "ask"
-        elif out["flagged"]:
+        trace_tools = [t["tool_name"] for t in (turn.get("tool_traces") or []) if t.get("tool_name")]
+        out["agent_tools"] = [*trace_tools, *(t for t in tool_calls if t not in trace_tools)]
+        out["agent"] = "not_run" if out["flagged"] else "ok"
+
+        review = turn.get("policy_review")
+        if out["flagged"]:
             out["outcome"] = "human_review"
+        elif review is not None:
+            out["outcome"] = {
+                "passed": "ready",
+                "escalated": "escalate",
+                "needs_correction": "fix",
+                "pending": "ask",
+            }[review["status"]]
+            if out["outcome"] == "ready" and (review.get("budget") or {}).get("status") != "within_budget":
+                out["outcome"] = "ask"
+        elif draft_data.get("status") == "needs_correction":
+            out["outcome"] = "fix"
         else:
-            await _check_policy(draft, client, out)
+            out["outcome"] = "ask"
 
     out["tool_calls"] = tool_calls
     out["model_calls"] = model_calls[0]
     out["seconds"] = round(time.perf_counter() - started, 1)
     return out
-
-
-async def _check_policy(draft, client, out: dict) -> None:
-    """Mirror the web page: run the agent first, and fall back to resolve-policy if it fails."""
-    inputs, review = None, None
-    try:
-        runner = agent_runner.ExpenseClaimAgentRunner(mcp_client_factory=client, persist_checkpoints=False)
-        async for event in runner.stream_run(draft):
-            if event["type"] == "tool_call":
-                out["agent_tools"].append(event["tool"])
-            if event["type"] == "thought":
-                out["agent"] = "model_fallback"
-            if event["type"] == "result":
-                run = event["agent_run"]
-                inputs, review = run["resolved_inputs"], run["policy_review"]
-        if out["agent"] == "not_run":
-            out["agent"] = "ok"
-    except Exception as exc:  # the web page catches this and uses the fallback below
-        out["agent"] = f"crashed: {type(exc).__name__}"
-        out["agent_error"] = str(exc)[:500]
-        with patch.object(main, "load_claim_draft", lambda _: draft):
-            data = await main.resolve_draft_policy(draft.id, draft.revision, None)
-        out["fallback_actions"], out["asked_for"] = data["agent_actions"], data["next_field"]
-        inputs = data["inputs"]
-        review = data["result"].model_dump(mode="json") if data["result"] else None
-
-    inputs = inputs or {}
-    out["expense_id"], out["branch_id"] = inputs.get("expense_id"), inputs.get("branch_id")
-    if review is None:
-        out["outcome"] = "ask"
-    else:
-        out["outcome"] = {"passed": "ready", "escalated": "escalate",
-                          "needs_correction": "fix", "pending": "ask"}[review["status"]]
-        if out["outcome"] == "ready" and (review.get("budget") or {}).get("status") != "within_budget":
-            out["outcome"] = "ask"

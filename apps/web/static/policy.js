@@ -55,12 +55,12 @@ function renderDecision(turn, stage) {
   row.className = "claim-decision";
   const labelSpan = document.createElement("span");
   labelSpan.className = "decision-label";
-  labelSpan.textContent = stage === "review" ? "Human checkpoint · Confirm draft" : "Human checkpoint · Create claim";
+  labelSpan.textContent = stage === "review" ? "Human checkpoint · Confirm & submit claim" : "Human checkpoint · Create claim";
   row.append(labelSpan);
 
   for (const [label, accept] of [
-    [stage === "review" ? "Confirm draft" : "Approve creation", true],
-    [stage === "review" ? "Reject review" : "Reject creation", false],
+    [stage === "review" ? "Confirm & create claim" : "Create claim", true],
+    [stage === "review" ? "Reject" : "Reject creation", false],
   ]) {
     const button = document.createElement("button");
     button.type = "button";
@@ -72,6 +72,7 @@ function renderDecision(turn, stage) {
       if (policyTurn !== turn || draft?.revision !== turn.revision || turn.field !== expected) return;
       turn.field = "busy";
       for (const action of row.querySelectorAll("button")) action.disabled = true;
+      let confirmed = stage !== "review";
       try {
         if (!accept) {
           window.agentUI?.beginTrace("Recording human decision");
@@ -84,6 +85,7 @@ function renderDecision(turn, stage) {
           window.agentUI?.endTrace("done", "Decision recorded");
           if (policyTurn === turn) showDraft(saved);
         } else if (stage === "review") {
+          window.agentUI?.setAgentStatus("Confirming…", "working");
           window.agentUI?.beginTrace("Confirming draft review");
           window.agentUI?.addTraceStep("Re-verifying policy & budget via MCP", "mcp.get_expense_policy");
           const saved = await post(
@@ -92,7 +94,12 @@ function renderDecision(turn, stage) {
             { "Content-Type": "application/json" },
           );
           window.agentUI?.endTrace("done", "Review confirmed");
-          if (policyTurn === turn) showDraft(saved);
+          if (policyTurn !== turn) return;
+          confirmed = true;
+          syncDraftChrome(saved);
+          turn.revision = saved.revision;
+          await creationReply(turn);
+          if (policyTurn === turn) row.remove();
         } else {
           await creationReply(turn);
           if (policyTurn === turn) row.remove();
@@ -100,6 +107,14 @@ function renderDecision(turn, stage) {
       } catch (error) {
         window.agentUI?.endTrace("error", "Action failed");
         if (policyTurn !== turn) return;
+        if (stage === "review" && confirmed) {
+          row.remove();
+          turn.field = "creation_decision";
+          window.agentUI?.setAgentStatus("Ready to create", "ready");
+          chatLine("assistant", error.message);
+          renderDecision(turn, "creation");
+          return;
+        }
         turn.field = expected;
         for (const action of row.querySelectorAll("button")) action.disabled = false;
         chatLine("assistant", error.message);
@@ -262,9 +277,18 @@ async function restoreDraftThread(current) {
       return;
     }
     if (savedState.review_confirmed || current.messages.at(-1)?.content.startsWith("Draft review confirmed for INR ")) {
+      const lastThreadMsg = (currentThread?.messages || []).at(-1);
+      if (
+        lastThreadMsg?.role === "assistant" &&
+        !lastThreadMsg.content.startsWith("Expense Backend request failed") &&
+        !lastThreadMsg.content.startsWith("A claim creation attempt is already recorded")
+      ) {
+        turn.field = "creation";
+        window.agentUI?.setAgentStatus("Needs input", "attention");
+        return;
+      }
       turn.field = "creation_decision";
       window.agentUI?.setAgentStatus("Ready to create", "ready");
-      chatLine("assistant", "The review is saved. Approve creation to create the claim in the Expense Backend.");
       renderDecision(turn, "creation");
       return;
     }
