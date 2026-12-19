@@ -135,6 +135,8 @@ class AgenticPipelineTests(unittest.TestCase):
             self.assertEqual(over_budget_res.status, "escalated")
             self.assertEqual(over_budget_res.escalation_reason, "budget_exceeded")
             self.assertEqual(over_budget_res.budget.status, "exception_required")
+            self.assertEqual(mock_client.__aenter__.await_count, 2)
+            self.assertEqual(mock_client.__aexit__.await_count, 2)
 
     def test_agent_turn_escalates_prompt_injection(self) -> None:
         page = PageReceipt(

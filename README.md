@@ -56,6 +56,25 @@ OpenAI Agents SDK keeps source, tests, integration tests and runnable examples d
 
 Open Deep Research keeps local configuration discoverable with a root .env.example. Its compact root suits a small team. The expense project keeps the same convention and groups its multiple programs under apps/. [Open Deep Research tree](https://github.com/langchain-ai/open_deep_research)
 
+## Expense agent code map
+
+Read these files in order to follow a conversational claim from request to result.
+
+| File | Responsibility |
+| --- | --- |
+| `apps/api/agent_turn.py` | Load the claim, invoke the model and return the result. |
+| `apps/api/agent/state.py` | Typed requests, results and claim session status. |
+| `apps/api/agent/prompts.py` | Instructions sent to the model. |
+| `apps/api/agent/tools.py` | Available tools and their scoped execution. |
+| `apps/api/claim_drafts.py` | Persist draft fields and conversation state. |
+| `packages/llm/tool_agent.py` | Bounded model tool loop, provider fallback and traces. |
+
+## MCP and backend responsibilities
+
+The conversational agent gets expense policy, budget, approval workflow and claim details from MCP. `apps/mcp/server.py` is the source of the tool input schemas; the agent discovers its permitted read tools at runtime. `update_claim_draft` and `run_policy_checks` manage the current conversation and its review. Claim creation goes through MCP after the employee confirms the draft.
+
+`packages/domain/rules.py` owns fiscal-year, bill-date, amount and budget rules shared by agent review and the backend. MCP claim operations check the current policy and duplicates before writing an Opera claim, using the same database queries as MCP. `apps/mcp/claim_queries.py` executes the claim SQL. MCP executes claim operations directly using the shared transactional database session.
+
 ## Connect to GitHub
 
 Create an empty GitHub repository. From this folder, commit the starter if needed, replace OWNER/REPO below, and push:
@@ -116,9 +135,7 @@ $env:EXPENSE_DEBUG_FLOW = "all"
 
 Use `c` at each `(Pdb)` prompt to continue. To pause only at a few handoffs,
 use a comma-separated list such as `upload,amount_check,policy_result`.
-For stops on the Expense Backend, start `apps.api.opera_app:app` on port 8001
-in a second interactive terminal with the same setting. Resume backend pauses
-promptly because the MCP request can time out while blocked.
+For claim database stops, resume the MCP process before continuing the employee workflow.
 
 Open `http://127.0.0.1:8000/?debug=1` with browser DevTools open to also pause
 at browser handoffs. Start with one debugger at a time. The MCP stdio process

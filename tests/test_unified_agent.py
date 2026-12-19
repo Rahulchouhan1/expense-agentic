@@ -8,6 +8,9 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from apps.api.agent_turn import AgentTurnDecision, AgentTurnRequest, stream_agent_turn
+from apps.api.agent.tools import ClaimTools
+from apps.mcp.server import create_mcp_server
+from apps.worker.mcp_client import MCPToolResponse
 from apps.api.auth import AuthenticatedUser, BranchSummary, get_current_user
 from apps.api.claim_drafts import DraftState, draft_response
 from apps.api.main import app
@@ -59,12 +62,49 @@ class UnifiedAgentTurnTests(unittest.TestCase):
     def tearDown(self) -> None:
         app.dependency_overrides.clear()
 
+    def test_tool_definitions_use_mcp_contract_and_exclude_mutations(self) -> None:
+        async def verify():
+            registered = await create_mcp_server().list_tools()
+            definitions = [
+                {"name": tool.name, "description": tool.description,
+                 "parameters": getattr(tool, "input_schema", None) or getattr(tool, "inputSchema", None)}
+                for tool in registered
+            ]
+            pool = MagicMock()
+            pool.list_tools_for_llm = AsyncMock(return_value=definitions)
+            tools = ClaimTools(None, {}, _staff_user(), pool, None, None, None)
+            actual = {tool["name"]: tool for tool in await tools.definitions()}
+            policy = next(tool for tool in definitions if tool["name"] == "get_expense_policy")
+            self.assertEqual(actual["get_expense_policy"], policy)
+            self.assertEqual(set(actual), {
+                "get_expense_policy", "get_expense_policy_options", "get_claim_details",
+                "update_claim_draft", "run_policy_checks",
+            })
+        asyncio.run(verify())
+
+    def test_mcp_reads_enforce_branch_scope(self) -> None:
+        async def verify():
+            pool = MagicMock()
+            pool.call_tool = AsyncMock(return_value=MCPToolResponse(
+                ok=True, tool_name="get_claim_details",
+                data={"found": True, "branch_id": 999, "claim_id": 123},
+            ))
+            tools = ClaimTools(None, {}, _staff_user(), pool, None, None, None)
+            policy = await tools.execute("get_expense_policy", {"branch_id": "999"})
+            self.assertFalse(policy["ok"])
+            pool.call_tool.assert_not_awaited()
+            claim = await tools.execute("get_claim_details", {"claim_id": 123})
+            self.assertFalse(claim["ok"])
+            self.assertNotIn("data", claim)
+        asyncio.run(verify())
+
     def test_tool_errors_and_future_date_go_to_llm_first(self) -> None:
         user = _staff_user()
         draft = _sample_draft(user_id=user.user_id)
         future_date = (date.today() + timedelta(days=2)).isoformat()
 
         fake_pool = MagicMock()
+        fake_pool.list_tools_for_llm = AsyncMock(return_value=[])
         fake_pool.call_tool = AsyncMock(
             return_value=MagicMock(
                 ok=True,
@@ -141,6 +181,7 @@ class UnifiedAgentTurnTests(unittest.TestCase):
         today_iso = date.today().isoformat()
 
         fake_pool = MagicMock()
+        fake_pool.list_tools_for_llm = AsyncMock(return_value=[])
         fake_pool.call_tool = AsyncMock(
             return_value=MagicMock(
                 ok=True,

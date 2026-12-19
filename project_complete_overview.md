@@ -50,20 +50,16 @@ The main design idea:
     v
  MCP tool server (apps/mcp, started automatically by the main app)
     |  read tools -------> Database: policy, budget, existing claims
-    |  write tools
-    v
- Claim backend :8001 ----> Database: real claim records
- (apps/api/opera_app.py)
+    |  write tools ------> Database: real claim records
 ```
 
 | Program | Job | Start it yourself? |
 |---|---|---|
 | Main app, port 8000 | Web page, drafts, checks, agent | Yes |
-| Claim backend, port 8001 | Creates, submits and updates real claims | Yes, to create claims |
 | MCP server | The fixed set of tools | No, with the default `stdio` setting |
 | PostgreSQL | Stores everything | Yes |
 
-**Why two web programs?** Preparing a claim and writing company records are separate jobs. The main app never writes the Opera claim tables directly. It asks the claim backend, through an MCP tool.
+**Claim creation:** the main app delegates Opera claim writes to the MCP tools.
 
 **Technology:** Python, FastAPI, Pydantic, PostgreSQL (psycopg for drafts, SQLAlchemy for Opera tables), the MCP Python SDK, Gemini or Groq, plain HTML, CSS and JavaScript.
 
@@ -71,27 +67,22 @@ The main design idea:
 
 ## 3. Folder and file map
 
-### Main app and claim backend: `apps/api`
+### Main app: `apps/api`
 
 | File | What it does |
 |---|---|
 | [main.py](apps/api/main.py) | All web addresses of the main app |
 | [claim_drafts.py](apps/api/claim_drafts.py) | Create, update and confirm drafts; the amount check |
-| [receipt_review.py](apps/api/receipt_review.py) | Reads the total text and compares it with the claim |
+| [review.py](packages/documents/review.py) | Reads the total text and compares it with the claim |
 | [policy_review.py](apps/api/policy_review.py) | Age, vendor, duplicate and budget checks |
 | [policy_resolution.py](apps/api/policy_resolution.py) | Finds expense type, branch and date |
 | [policy_agent.py](apps/api/policy_agent.py) | Chooses the next step: look up, check or ask |
 | [claim_threads.py](apps/api/claim_threads.py) | Saved policy conversation and claim creation |
 | [database.py](apps/api/database.py) | Connection for draft tables |
-| [db.py](apps/api/db.py) | Connection for Opera tables |
+| [config.py](apps/mcp/config.py) | Connection for Opera tables |
 | [config.py](apps/api/config.py) | Settings from `.env` |
 | [flow_debug.py](apps/api/flow_debug.py) | Optional debugger pauses |
-| [opera_app.py](apps/api/opera_app.py) | Entry point of the claim backend |
-| [routes/claims.py](apps/api/routes/claims.py) | Claim backend addresses |
-| [services/claim_service.py](apps/api/services/claim_service.py) | Create, submit and update logic |
-| [repositories/claims_repo.py](apps/api/repositories/claims_repo.py) | SQL for claims |
-| [repositories/policy_repo.py](apps/api/repositories/policy_repo.py) | Budget, approver, status and fiscal year |
-| [schemas/claims.py](apps/api/schemas/claims.py) | Shape of claim requests and replies |
+| [mcp/claim_queries.py](apps/mcp/claim_queries.py) | SQL for claims, attachments, history and status |
 | [migrations/](apps/api/migrations/) | SQL that creates the app's own tables |
 
 ### Agent: `apps/worker`
@@ -109,9 +100,9 @@ The main design idea:
 |---|---|
 | [server.py](apps/mcp/server.py) | Declares the tools |
 | [db_queries.py](apps/mcp/db_queries.py) | Read-only SQL |
-| [api_tools.py](apps/mcp/api_tools.py) | Calls the claim backend |
+| [claim_operations.py](apps/mcp/claim_operations.py) | Runs transactional claim operations directly |
 | [config.py](apps/mcp/config.py) | Read-only database session |
-| [schemas.py](apps/mcp/schemas.py) | Shape of tool results |
+| [schemas.py](apps/mcp/schemas.py) | Claim requests and MCP tool results |
 | [observability.py](apps/mcp/observability.py) | Tool audit log |
 
 `apps/mcp_server` holds only an early [plan for the tools](apps/mcp_server/README.md). The real server is `apps/mcp`.
@@ -227,7 +218,7 @@ Your answers are saved with the draft revision.
 
 [`create_reviewed_claim`](apps/api/claim_threads.py#L179) first records the attempt, so a double click can't create two claims. It then calls the `create_claim` tool.
 
-The [claim backend](apps/api/services/claim_service.py#L34):
+The [MCP claim operations](apps/mcp/claim_operations.py):
 
 1. Validates age, amounts, line items and required documents
 2. Refuses an exact duplicate (HTTP 409)
@@ -257,7 +248,7 @@ The claim backend can move a `draft` claim to `submitted`. **The web page never 
 | Near duplicate | Same branch, date and amount | [db_queries.py](apps/mcp/db_queries.py) |
 | Budget | Claim must not exceed what remains (allocated minus used) | [policy_review.py](apps/api/policy_review.py) |
 | Budget period | A monthly budget is preferred over a yearly one | [db_queries.py](apps/mcp/db_queries.py) |
-| Fiscal year | April to March, for example `2026-2027` | [policy_repo.py](apps/api/repositories/policy_repo.py) |
+| Fiscal year | April to March, for example `2026-2027` | [rules.py](packages/domain/rules.py) |
 
 ---
 
@@ -324,7 +315,7 @@ Read tools use a read-only database session. Setting `MCP_AUTHORIZED_CLAIM_ID` l
 
 ## 9. Web addresses (API)
 
-Try them at `http://127.0.0.1:8000/docs` and `http://127.0.0.1:8001/docs`.
+Try the employee API at `http://127.0.0.1:8000/docs`.
 
 ### Main app, port 8000
 
@@ -351,16 +342,9 @@ Try them at `http://127.0.0.1:8000/docs` and `http://127.0.0.1:8001/docs`.
 | `POST /claims/drafts/{id}/exception-decision` | Reviewer decision |
 | `POST /claims/drafts/{id}/prepare-creation` | Create the claim |
 
-### Claim backend, port 8001
+### Claim operations
 
-| Method and path | Purpose |
-|---|---|
-| `GET /health` | Is it running? |
-| `POST /claims/preview` | Offline rule check |
-| `POST /claims` | Create |
-| `GET /claims/{id}/status` | Status |
-| `POST /claims/{id}/submit` | Submit |
-| `PATCH /claims/{id}` | Update |
+Claim creation, status, submission and update are available through MCP.
 
 ---
 
@@ -430,7 +414,6 @@ Start each program in its own terminal:
 
 ```sh
 .venv/bin/python -m uvicorn apps.api.main:app --port 8000
-.venv/bin/python -m uvicorn apps.api.opera_app:app --port 8001
 ```
 
 Open http://127.0.0.1:8000.
@@ -456,7 +439,6 @@ Put these in `.env`. Git ignores it. Never commit it.
 | `GROQ_API_KEY`, `GROQ_MODEL` | Groq |
 | `APP_ENV` | Claim creation from chat works only with `development` (the default) |
 | `CLAIM_TEST_CREATOR`, `CLAIM_TEST_CREATOR_ROLE` | Name recorded on claims; set your own test value |
-| `EXPENSE_API_BASE_URL`, `EXPENSE_API_TIMEOUT_SECONDS` | Where the claim backend is |
 | `MCP_TRANSPORT` | `stdio` (default) or `streamable-http` (currently broken) |
 | `MCP_SERVER_COMMAND`, `MCP_SERVER_ARGS`, `MCP_SERVER_URL`, `MCP_CLIENT_TIMEOUT_SECONDS`, `MCP_SERVER_NAME` | MCP connection |
 | `MCP_AUTHORIZED_CLAIM_ID` | Limit claim reading to one claim |
@@ -480,10 +462,10 @@ They passed on 10 December 2026. They don't call a real AI or database.
 |---|---|
 | `test_preview.py` | 45-day limit, amounts |
 | `test_budget_review.py` | Budget limits |
-| `test_claims_api.py` | Claim backend |
+| `test_claim_operations.py` | Claim backend |
 | `test_policy_resolution.py` | Matching and confirmation |
 | `test_agentic_pipeline.py` | Agent, injection, tool limits |
-| `test_mcp_client.py`, `test_mcp_api_tools.py`, `test_mcp_db_tools.py` | MCP |
+| `test_mcp_client.py`, `test_mcp_claim_tools.py`, `test_mcp_db_tools.py` | MCP |
 
 The earlier evals were removed so they can be rebuilt.
 
@@ -523,7 +505,7 @@ Add `?debug=1` to the page address to pause in the browser.
 |---|---|
 | "The receipt total is unclear" | No usable total was read; try a PDF with real text |
 | "Gemini could not return a valid receipt result" | Gemini failed; retry. The real reason isn't logged |
-| "I couldn't reach the Expense Backend" | Start the program on port 8001 |
+| Claim database operation failed | Check the Opera database connection and claim status |
 | "The claim database is unavailable" | Check the container and `DATABASE_URL` |
 | "The draft changed" | Reload the page |
 
@@ -602,7 +584,7 @@ Read in this order:
 4. [main.py](apps/api/main.py)
 5. [claim_threads.py](apps/api/claim_threads.py)
 6. [server.py](apps/mcp/server.py)
-7. [claim_service.py](apps/api/services/claim_service.py)
+7. [claim_operations.py](apps/mcp/claim_operations.py)
 8. [agent_runner.py](apps/worker/agent_runner.py)
 
 Then check yourself:

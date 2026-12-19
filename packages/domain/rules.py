@@ -1,6 +1,7 @@
 """Preview selected claim checks using trusted inputs supplied by the caller."""
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 
 @dataclass(frozen=True)
@@ -24,13 +25,29 @@ def amount_findings(claimed_paise: int, extracted_paise: int) -> list[str]:
     return findings
 
 
-def preview(claim: ClaimEvidence, as_of: date) -> dict:
-    findings = []
-    age = (as_of - claim.bill_date).days
+def fiscal_year_for(year: int, month: int) -> str:
+    start_year = year - 1 if month < 4 else year
+    return f"{start_year}-{start_year + 1}"
+
+
+def exceeds_budget(amount_inr: float | Decimal, remaining_inr: float | Decimal | None) -> bool:
+    if remaining_inr is None:
+        return False
+    remaining = Decimal(str(remaining_inr)).quantize(Decimal("0.01"))
+    return Decimal(str(amount_inr)) > remaining
+
+
+def bill_date_findings(bill_date: date, as_of: date) -> list[str]:
+    age = (as_of - bill_date).days
     if age < 0:
-        findings.append(f"Bill date {claim.bill_date.isoformat()} cannot be in the future (today is {as_of.isoformat()}).")
-    elif age > 45:
-        findings.append("Provide a bill dated within the last 45 days.")
+        return [f"Bill date {bill_date.isoformat()} cannot be in the future (today is {as_of.isoformat()})."]
+    if age > 45:
+        return ["Provide a bill dated within the last 45 days."]
+    return []
+
+
+def preview(claim: ClaimEvidence, as_of: date) -> dict:
+    findings = bill_date_findings(claim.bill_date, as_of)
     findings.extend(amount_findings(claim.claimed_paise, claim.extracted_paise))
     if not claim.documents:
         findings.append("Attach at least one supporting bill or document.")

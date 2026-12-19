@@ -1,11 +1,11 @@
-"""Repository for opera_expense_claim, line items, attachments, and history."""
+"""Opera claim SQL: creation, updates, audit history and approval status."""
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from apps.api.schemas.claims import CreateClaimRequest, UpdateClaimRequest
+from apps.mcp.schemas import CreateClaimRequest, UpdateClaimRequest
 from apps.mcp.db_queries import check_claim_duplicate
 
 
@@ -312,3 +312,28 @@ def transition_claim_status(
         actor=actor,
     )
     return dict(row)
+
+
+def get_claim_status_from_view(session: Session, claim_id: int) -> dict | None:
+    """Fetch claim status and next action details from vw_expense_next_action."""
+    row = session.execute(
+        text(
+            """
+            SELECT
+                c.id AS claim_id,
+                c.expense_claim_status AS status,
+                v.derived_status,
+                v.current_approval_level,
+                v.next_approver_role_id,
+                v.pending_role_name,
+                COALESCE(v.budget_exceeded, false) AS budget_exceeded
+            FROM opera_expense_claim c
+            LEFT JOIN vw_expense_next_action v
+                ON v.expense_claim_id = c.id
+            WHERE c.id = :claim_id AND COALESCE(c.is_active, true) = true
+            LIMIT 1
+            """
+        ),
+        {"claim_id": claim_id},
+    ).mappings().first()
+    return dict(row) if row else None

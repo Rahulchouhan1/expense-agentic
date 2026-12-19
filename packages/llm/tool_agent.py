@@ -68,6 +68,33 @@ async def _invoke_tool(
         return {"ok": False, "error": str(exc)}, False, type(exc).__name__
 
 
+async def _execute_traced_tool(
+    *,
+    step: int,
+    name: str,
+    arguments: dict[str, Any],
+    executor: ToolExecutor,
+    allowed_tools: set[str],
+    traces: list[ToolCallTrace],
+    on_event: EventCallback | None,
+) -> dict[str, Any]:
+    await _emit(on_event, {"type": "tool_call", "tool": name, "message": f"Calling {name}"})
+    started = time.perf_counter()
+    result, ok, error = await _invoke_tool(executor, name, arguments, allowed_tools)
+    duration = round((time.perf_counter() - started) * 1000, 2)
+    traces.append(ToolCallTrace(
+        step=step, tool_name=name, arguments=arguments, ok=ok,
+        duration_ms=duration, error=error,
+    ))
+    await _emit(on_event, {
+        "type": "tool_result",
+        "tool": name,
+        "ok": ok,
+        "message": f"{name} {'completed' if ok else 'returned error'} ({duration} ms)",
+    })
+    return result
+
+
 def _to_openai_tools(tools: list[dict[str, Any]], allowed_tools: set[str]) -> list[dict[str, Any]]:
     converted = []
     for tool in tools:
@@ -241,19 +268,9 @@ async def _run_groq_tool_loop(
                             }
                         )
                         continue
-                await _emit(on_event, {"type": "tool_call", "tool": tool_name, "message": f"Calling {tool_name}"})
-                t0 = time.perf_counter()
-                result_data, ok, err_code = await _invoke_tool(executor, tool_name, args, allowed_tools)
-                dur = round((time.perf_counter() - t0) * 1000.0, 2)
-                traces.append(ToolCallTrace(step=step, tool_name=tool_name, arguments=args, ok=ok, duration_ms=dur, error=err_code))
-                await _emit(
-                    on_event,
-                    {
-                        "type": "tool_result",
-                        "tool": tool_name,
-                        "ok": ok,
-                        "message": f"{tool_name} {'completed' if ok else 'returned error'} ({dur} ms)",
-                    },
+                result_data = await _execute_traced_tool(
+                    step=step, name=tool_name, arguments=args, executor=executor,
+                    allowed_tools=allowed_tools, traces=traces, on_event=on_event,
                 )
                 messages.append(
                     {
@@ -322,19 +339,9 @@ async def _run_gemini_tool_loop(
                 for call in fn_calls:
                     tool_name = call.name
                     args = dict(call.args or {})
-                    await _emit(on_event, {"type": "tool_call", "tool": tool_name, "message": f"Calling {tool_name}"})
-                    t0 = time.perf_counter()
-                    result_data, ok, err_code = await _invoke_tool(executor, tool_name, args, allowed_tools)
-                    dur = round((time.perf_counter() - t0) * 1000.0, 2)
-                    traces.append(ToolCallTrace(step=step, tool_name=tool_name, arguments=args, ok=ok, duration_ms=dur, error=err_code))
-                    await _emit(
-                        on_event,
-                        {
-                            "type": "tool_result",
-                            "tool": tool_name,
-                            "ok": ok,
-                            "message": f"{tool_name} {'completed' if ok else 'returned error'} ({dur} ms)",
-                        },
+                    result_data = await _execute_traced_tool(
+                        step=step, name=tool_name, arguments=args, executor=executor,
+                        allowed_tools=allowed_tools, traces=traces, on_event=on_event,
                     )
                     response_parts.append(
                         genai_types.Part.from_function_response(name=tool_name, response={"result": result_data})

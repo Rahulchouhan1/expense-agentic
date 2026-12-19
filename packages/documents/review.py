@@ -1,3 +1,4 @@
+"""Reconcile claim amounts against receipt evidence."""
 import re
 from decimal import Decimal
 from typing import Annotated, Literal

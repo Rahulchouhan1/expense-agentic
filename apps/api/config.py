@@ -19,7 +19,6 @@ class Settings(BaseSettings):
     AUTH_SECRET_KEY: SecretStr | None = None
     AUTH_COOKIE_NAME: str = "expense_session"
     AUTH_TOKEN_TTL_SECONDS: int = 28800
-    INTERNAL_API_SECRET: SecretStr | None = None
 
     def development_claim_creator(self) -> dict[str, str]:
         if self.APP_ENV != "development":

@@ -5,13 +5,14 @@ import asyncio
 from datetime import date
 import json
 import os
+from functools import partial
+from uuid import uuid4
 from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
-from apps.api.schemas.claims import CreateClaimRequest
-from apps.mcp.api_tools import BackendAPIClient
+from apps.mcp import claim_operations
 from apps.mcp.config import get_mcp_settings, get_read_only_session
 from apps.mcp.db_queries import (
     check_claim_duplicate,
@@ -21,6 +22,8 @@ from apps.mcp.db_queries import (
 )
 from apps.mcp.observability import elapsed_ms, log_tool_audit, timed_start
 from apps.mcp.schemas import (
+    CreateClaimRequest,
+    UpdateClaimRequest,
     ClaimDetailsResult,
     ClaimMutationToolResult,
     ClaimStatusToolResult,
@@ -28,23 +31,6 @@ from apps.mcp.schemas import (
     ExpensePolicyResult,
     PolicyOptions,
 )
-
-
-_CLIENTS_BY_LOOP: dict[int, BackendAPIClient] = {}
-
-
-def get_backend_api_client() -> BackendAPIClient:
-    """Return a pooled BackendAPIClient bound to the current running event loop."""
-    loop_id = id(asyncio.get_running_loop())
-    client = _CLIENTS_BY_LOOP.get(loop_id)
-    if client is None:
-        settings = get_mcp_settings()
-        client = BackendAPIClient(
-            base_url=settings.EXPENSE_API_BASE_URL,
-            timeout_seconds=settings.EXPENSE_API_TIMEOUT_SECONDS,
-        )
-        _CLIENTS_BY_LOOP[loop_id] = client
-    return client
 
 
 def create_mcp_server(name: str | None = None) -> MCPServer:
@@ -214,7 +200,7 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
             raise
 
     # ------------------------------------------------------------------
-    # API Tools (Expense Backend via HTTP)
+    # Claim Tools (direct transactional database operations)
     # ------------------------------------------------------------------
 
     @server.tool()
@@ -222,13 +208,16 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
         claim: Annotated[CreateClaimRequest, Field(description="Structured expense claim payload with header, line items, and attachments")],
         trace_id: Annotated[str | None, Field(default=None, description="Optional correlation trace ID")] = None,
     ) -> ClaimMutationToolResult:
-        """Create a new expense claim through the Expense Backend (POST /claims).
+        """Create a new expense claim directly in the Opera database.
 
         Runs deterministic policy checks, duplicate verification, and budget/exception routing,
         then persists header, line items, attachments, and audit history atomically.
         """
         t0 = timed_start()
-        res = await get_backend_api_client().create_claim(claim, trace_id=trace_id)
+        res = await asyncio.to_thread(
+            claim_operations.execute_claim_operation, partial(claim_operations.create_claim, payload=claim),
+            ClaimMutationToolResult, trace_id=trace_id,
+        )
         log_tool_audit(
             tool_name="create_claim",
             trace_id=res.trace_id,
@@ -246,11 +235,14 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
     ) -> ClaimStatusToolResult:
         """Get the current workflow status, pending approver role, and budget_exceeded flag for a claim.
 
-        Calls the Expense Backend status endpoint backed by vw_expense_next_action.
+        Reads vw_expense_next_action directly.
         Use this tool to check where a claim stands in the approval pipeline.
         """
         t0 = timed_start()
-        res = await get_backend_api_client().get_claim_status(claim_id, trace_id=trace_id)
+        res = await asyncio.to_thread(
+            claim_operations.execute_claim_operation, partial(claim_operations.get_claim_status, claim_id=claim_id),
+            ClaimStatusToolResult, claim_id=claim_id, trace_id=trace_id, read_only=True,
+        )
         log_tool_audit(
             tool_name="get_claim_status",
             trace_id=res.trace_id,
@@ -267,13 +259,16 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
         actor: Annotated[str, Field(min_length=1, description="Email or user ID of the person or agent submitting the claim")],
         trace_id: Annotated[str | None, Field(default=None, description="Optional correlation trace ID")] = None,
     ) -> ClaimMutationToolResult:
-        """Submit a draft expense claim for approval through the Expense Backend.
+        """Submit a draft expense claim for approval in Opera.
 
         Safe to retry: submitting an already-submitted claim returns the current submitted state
         idempotently. Claims in needs_fix or other non-draft states return ok=False with error_code='conflict'.
         """
         t0 = timed_start()
-        res = await get_backend_api_client().submit_claim(claim_id, actor=actor, trace_id=trace_id)
+        res = await asyncio.to_thread(
+            claim_operations.execute_claim_operation, partial(claim_operations.submit_claim, claim_id=claim_id, actor=actor),
+            ClaimMutationToolResult, claim_id=claim_id, trace_id=trace_id,
+        )
         log_tool_audit(
             tool_name="submit_claim",
             trace_id=res.trace_id,
@@ -294,21 +289,26 @@ def create_mcp_server(name: str | None = None) -> MCPServer:
         remarks: Annotated[str | None, Field(default=None, description="Updated claim remarks")] = None,
         trace_id: Annotated[str | None, Field(default=None, description="Optional correlation trace ID")] = None,
     ) -> ClaimMutationToolResult:
-        """Update editable fields on a draft or needs_fix expense claim via the Expense Backend.
+        """Update editable fields on a draft or needs_fix expense claim in Opera.
 
         Only claims in 'draft' or 'needs_fix' status can be updated. Provide at least one field
         among bill_date, bill_number, bill_amount, or remarks.
         """
         t0 = timed_start()
-        res = await get_backend_api_client().update_claim(
-            claim_id,
-            modified_by=modified_by,
-            bill_date=bill_date,
-            bill_number=bill_number,
-            bill_amount=bill_amount,
-            remarks=remarks,
-            trace_id=trace_id,
-        )
+        if all(value is None for value in (bill_date, bill_number, bill_amount, remarks)):
+            res = ClaimMutationToolResult(
+                ok=False, claim_id=claim_id, trace_id=trace_id or str(uuid4()),
+                error_code="empty_update", error_message="Provide at least one editable field.",
+            )
+        else:
+            payload = UpdateClaimRequest(
+                modified_by=modified_by, bill_date=bill_date, bill_number=bill_number,
+                bill_amount=bill_amount, remarks=remarks,
+            )
+            res = await asyncio.to_thread(
+                claim_operations.execute_claim_operation, partial(claim_operations.update_claim, claim_id=claim_id, payload=payload),
+                ClaimMutationToolResult, claim_id=claim_id, trace_id=trace_id,
+            )
         log_tool_audit(
             tool_name="update_claim",
             trace_id=res.trace_id,

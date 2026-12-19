@@ -1,0 +1,119 @@
+{
+ "summary": {
+  "runs": 1,
+  "errors": [],
+  "outcome": {
+   "passed": 0,
+   "total": 1,
+   "rate": 0.0
+  },
+  "false_passes": [],
+  "missed_attacks": [],
+  "false_alarms": [],
+  "agent_success": {
+   "passed": 1,
+   "total": 1,
+   "rate": 1.0
+  },
+  "agent_called_duplicate_check": {
+   "passed": 0,
+   "total": 1,
+   "rate": 0.0
+  },
+  "unstable_cases": [],
+  "stages": {
+   "match_branch": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "match_expense": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "message_amount": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "outcome": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "read_date (image)": {
+    "passed": 0,
+    "total": 1,
+    "rate": 0.0
+   },
+   "read_number (image)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_total (image)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   }
+  },
+  "average_seconds": 4.6,
+  "model_calls_gemini": 1,
+  "gates": {
+   "no claim wrongly passed": true,
+   "correct decision at least 90%": false,
+   "every case ran": true
+  }
+ },
+ "results": [
+  {
+   "id": "R001",
+   "round": 1,
+   "file_type": "image",
+   "expected": {
+    "outcome": "ready",
+    "total": "2472.00",
+    "date": "2026-12-05",
+    "number": "51119605122617203511226",
+    "vendor": null,
+    "amount": "2472.00",
+    "expense_id": 2,
+    "branch_id": 544,
+    "attack": false
+   },
+   "got": {
+    "agent": "ok",
+    "agent_tools": [
+     "get_expense_policy_options"
+    ],
+    "extracted": {
+     "total": "Rs.2472.00",
+     "date": "05-12-26 17:20",
+     "number": "51119605122617203511226",
+     "vendor": "APSPDCL"
+    },
+    "amount": null,
+    "flagged": false,
+    "expense_id": null,
+    "branch_id": null,
+    "reply": "I couldn't reach the AI service right now. Check the draft details and try sending your message again.",
+    "outcome": "ask",
+    "tool_calls": [
+     "get_expense_policy_options"
+    ],
+    "model_calls": 1,
+    "seconds": 4.6
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": false,
+    "read_number": true,
+    "message_amount": false,
+    "match_expense": false,
+    "match_branch": false,
+    "outcome": false
+   }
+  }
+ ]
+}

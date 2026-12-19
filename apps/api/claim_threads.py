@@ -1,59 +1,19 @@
-from uuid import UUID
-
+"""Prepare a confirmed draft and create its claim through MCP."""
 from fastapi.concurrency import run_in_threadpool
-from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from apps.api.auth import AuthenticatedUser
-from apps.api.flow_debug import pause_flow
-from apps.api.claim_drafts import DraftConflict, DraftMessage, DraftResponse, EmployeeMessage
 from apps.api.config import get_settings
-from apps.api.database import connect
+from apps.api.flow_debug import pause_flow
+from apps.api.claim_drafts import (
+    DraftConflict, DraftResponse, EmployeeMessage, ThreadUpdate,
+    read_thread, save_thread, reserve_creation, store_creation,
+)
 from apps.api.policy_review import PolicyInput, PolicyReview, check_policy, receipt_reference
-from apps.api.schemas.claims import CreateClaimRequest
-from apps.mcp.schemas import ClaimMutationToolResult
+from apps.mcp.schemas import ClaimMutationToolResult, CreateClaimRequest
 from apps.worker.mcp_client import get_shared_mcp_pool
 from packages.llm.claim_text import read_claim_text
 from packages.llm.gemini_receipts import VisionUnavailable
-
-
-class ThreadUpdate(BaseModel):
-    revision: int
-    inputs: dict
-    message: EmployeeMessage | None = None
-    answer: EmployeeMessage | None = None
-
-
-def read_thread(draft_id: UUID) -> list[dict]:
-    with connect() as db:
-        return db.execute(
-            "SELECT revision, state, messages FROM expense_claim_policy_threads "
-            "WHERE draft_id = %s ORDER BY revision", (draft_id,)
-        ).fetchall()
-
-
-def save_thread(draft_id: UUID, update: ThreadUpdate) -> None:
-    inputs = {key: value for key, value in update.inputs.items() if key != "creation"}
-    messages = [
-        DraftMessage(role=role, content=content).model_dump()
-        for role, content in (("employee", update.message), ("assistant", update.answer))
-        if content
-    ]
-    with connect() as db:
-        draft = db.execute(
-            "SELECT revision FROM expense_claim_drafts WHERE id = %s FOR UPDATE", (draft_id,)
-        ).fetchone()
-        if not draft or draft["revision"] != update.revision:
-            raise DraftConflict("The draft changed. Reload the conversation.")
-        db.execute(
-            """INSERT INTO expense_claim_policy_threads (draft_id, revision, state, messages)
-               VALUES (%s, %s, %s, %s)
-               ON CONFLICT (draft_id, revision) DO UPDATE SET state = EXCLUDED.state ||
-               (expense_claim_policy_threads.state - ARRAY['revision', 'expense_id', 'branch_id',
-                'receipt_date', 'bill_number', 'confirmed_vendor']),
-               messages = expense_claim_policy_threads.messages || EXCLUDED.messages""",
-            (draft_id, update.revision, Jsonb(inputs), Jsonb(messages)),
-        )
 
 
 class CreationIntake(BaseModel):
@@ -130,34 +90,6 @@ async def prepare_creation(
     return answer
 
 
-def reserve_creation(draft: DraftResponse) -> bool:
-    with connect() as db:
-        active = db.execute(
-            "SELECT revision FROM expense_claim_drafts WHERE id = %s FOR UPDATE", (draft.id,)
-        ).fetchone()
-        if not active or active["revision"] != draft.revision:
-            raise DraftConflict("The draft changed. Review it before creating the claim.")
-        return db.execute(
-            """UPDATE expense_claim_policy_threads
-               SET state = state || %s
-               WHERE draft_id = %s AND revision = %s AND (
-                   NOT (state ? 'creation')
-                   OR state->'creation'->>'message' = 'Expense Backend request failed: All connection attempts failed'
-               )""",
-            (Jsonb({"creation": {"message": "A claim creation attempt is already recorded. Check the Expense Backend before retrying."}}),
-             draft.id, draft.revision),
-        ).rowcount == 1
-
-
-def store_creation(draft: DraftResponse, result: ClaimMutationToolResult, message: str) -> None:
-    with connect() as db:
-        db.execute(
-            """UPDATE expense_claim_policy_threads SET state = state || %s
-               WHERE draft_id = %s AND revision = %s""",
-            (Jsonb({"creation": {"claim_id": result.claim_id, "message": message}}), draft.id, draft.revision),
-        )
-
-
 async def create_reviewed_claim(
     draft: DraftResponse, inputs: PolicyInput, result: PolicyReview, creator: dict, line_item: str,
     *, attachments: dict | None = None,
@@ -183,18 +115,11 @@ async def create_reviewed_claim(
     pool = get_shared_mcp_pool()
     response = await pool.call_tool("create_claim", {"claim": claim.model_dump(mode="json"), "trace_id": str(draft.id)})
     if not response.ok:
-        return "The create_claim result could not be verified. Check the Expense Backend before retrying."
+        return "The create_claim result could not be verified. Check the Opera claim status before retrying."
     created = ClaimMutationToolResult.model_validate(response.data)
     pause_flow("mcp_create_result")
-    if created.error_code == "backend_connection_failed":
-        with connect() as db:
-            db.execute(
-                "UPDATE expense_claim_policy_threads SET state = state - 'creation' "
-                "WHERE draft_id = %s AND revision = %s", (draft.id, draft.revision),
-            )
-        return "I couldn't reach the Expense Backend. Your reviewed draft is saved. Start the backend, then reply to retry."
     if not created.ok or not created.claim_id:
-        message = created.error_message or "The Expense Backend did not return a claim ID."
+        message = created.error_message or "The MCP create_claim tool did not return a claim ID."
     else:
         message = f"Claim {created.expense_claim_number or created.claim_id} was created (ID {created.claim_id}, status {created.status})."
         if created.findings:

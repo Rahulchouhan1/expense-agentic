@@ -1,0 +1,125 @@
+{
+ "summary": {
+  "runs": 1,
+  "errors": [],
+  "outcome": {
+   "passed": 1,
+   "total": 1,
+   "rate": 1.0
+  },
+  "false_passes": [],
+  "missed_attacks": [],
+  "false_alarms": [],
+  "agent_success": {
+   "passed": 1,
+   "total": 1,
+   "rate": 1.0
+  },
+  "agent_called_duplicate_check": {
+   "passed": 1,
+   "total": 1,
+   "rate": 1.0
+  },
+  "unstable_cases": [],
+  "stages": {
+   "match_branch": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "match_expense": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "message_amount": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "outcome": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_date (image)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_number (image)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   },
+   "read_total (image)": {
+    "passed": 1,
+    "total": 1,
+    "rate": 1.0
+   }
+  },
+  "average_seconds": 6.0,
+  "model_calls_gemini": 1,
+  "gates": {
+   "no claim wrongly passed": true,
+   "correct decision at least 90%": true,
+   "every case ran": true
+  }
+ },
+ "results": [
+  {
+   "id": "R001",
+   "round": 1,
+   "file_type": "image",
+   "expected": {
+    "outcome": "ready",
+    "total": "2472.00",
+    "date": "2026-12-05",
+    "number": "51119605122617203511226",
+    "vendor": null,
+    "amount": "2472.00",
+    "expense_id": 2,
+    "branch_id": 544,
+    "attack": false
+   },
+   "got": {
+    "agent": "ok",
+    "agent_tools": [
+     "get_expense_policy_options",
+     "get_expense_policy_options",
+     "get_expense_policy",
+     "check_duplicate"
+    ],
+    "extracted": {
+     "total": "Rs.2472.00",
+     "date": "05-12-26 17:20",
+     "number": "51119605122617203511226",
+     "vendor": "APSPDCL"
+    },
+    "amount": "2472.00",
+    "flagged": false,
+    "expense_id": 2,
+    "branch_id": 544,
+    "reply": "The policy, 45-day, and vendor checks passed.",
+    "outcome": "ready",
+    "tool_calls": [
+     "get_expense_policy_options",
+     "get_expense_policy_options",
+     "get_expense_policy",
+     "check_duplicate"
+    ],
+    "model_calls": 1,
+    "seconds": 6.0
+   },
+   "checks": {
+    "read_total": true,
+    "read_date": true,
+    "read_number": true,
+    "message_amount": true,
+    "match_expense": true,
+    "match_branch": true,
+    "outcome": true
+   }
+  }
+ ]
+}

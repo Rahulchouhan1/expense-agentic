@@ -22,11 +22,12 @@ from apps.api.claim_drafts import (
     list_user_drafts,
     replace_receipt,
 )
-from apps.api.claim_threads import ThreadUpdate, prepare_creation, read_thread, save_thread
+from apps.api.claim_threads import prepare_creation
+from apps.api.claim_drafts import ThreadUpdate, read_thread, save_thread
 from apps.api.database import DatabaseUnavailable
 from apps.api.policy_review import PolicyInput, PolicyReview, PolicyUnavailable, check_policy, policy_options
 from apps.mcp.schemas import PolicyOption, PolicyOptions
-from apps.api.receipt_review import ClaimDetails, ReceiptReview, review_receipt
+from packages.documents.review import ClaimDetails, ReceiptReview, review_receipt
 from packages.domain.rules import ClaimEvidence, preview
 from pathlib import Path
 from typing import Annotated, Literal
@@ -126,6 +127,17 @@ def review_uploaded_receipt(
     return review_receipt(read_saved_receipt(receipt_id), claim)
 
 
+def extract_receipt_pages(source, media_type, reader, vision_source: str) -> list[PageReceipt]:
+    if media_type == "application/pdf":
+        return extract_voucher_fields(source, reader, vision_source=vision_source)
+    fields = reader(source.read(), media_type=media_type).model_dump(exclude_none=True)
+    return [PageReceipt(
+        page_number=1,
+        source=vision_source if fields else "unreadable",
+        **fields,
+    )]
+
+
 def read_saved_receipt(receipt_id: str) -> list[PageReceipt]:
     receipt_path = RECEIPT_DIR / UUID(receipt_id).hex
     try:
@@ -135,27 +147,11 @@ def read_saved_receipt(receipt_id: str) -> list[PageReceipt]:
             if api_key:
                 try:
                     reader = partial(read_groq_receipt_fields, api_key=api_key, model=model)
-                    vision_source = "groq"
-                    if media_type != "application/pdf":
-                        fields = reader(source.read(), media_type=media_type).model_dump(exclude_none=True)
-                        return [PageReceipt(
-                            page_number=1,
-                            source=vision_source if fields else "unreadable",
-                            **fields,
-                        )]
-                    return extract_voucher_fields(source, reader, vision_source=vision_source)
-                except VisionUnavailable as groq_exc:
-                    logging.getLogger(__name__).warning("Groq receipt vision unavailable (%s); trying Gemini fallback.", groq_exc)
+                    return extract_receipt_pages(source, media_type, reader, "groq")
+                except VisionUnavailable as exc:
+                    logging.getLogger(__name__).warning("Groq receipt vision unavailable (%s); trying Gemini fallback.", exc)
                     source.seek(0)
-            vision_source = "gemini"
-            if media_type != "application/pdf":
-                fields = read_receipt_fields(source.read(), media_type=media_type).model_dump(exclude_none=True)
-                return [PageReceipt(
-                    page_number=1,
-                    source=vision_source if fields else "unreadable",
-                    **fields,
-                )]
-            return extract_voucher_fields(source, read_receipt_fields, vision_source=vision_source)
+            return extract_receipt_pages(source, media_type, read_receipt_fields, "gemini")
     except FileNotFoundError as exc:
         raise HTTPException(404, "Receipt not found.") from exc
     except VisionUnavailable as exc:

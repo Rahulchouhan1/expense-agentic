@@ -1,4 +1,4 @@
-"""Configuration and read-only SQLAlchemy session factory for apps/mcp."""
+"""MCP configuration and read/write database sessions."""
 from __future__ import annotations
 
 from collections.abc import Generator
@@ -20,8 +20,6 @@ class MCPSettings(Settings):
     MCP_SERVER_NAME: str = "expense-mcp"
     MCP_TRANSPORT: str = "stdio"
     MCP_AUTHORIZED_CLAIM_ID: int | None = None
-    EXPENSE_API_BASE_URL: str = "http://127.0.0.1:8001"
-    EXPENSE_API_TIMEOUT_SECONDS: float = 15
 
     def sqlalchemy_url(self) -> URL:
         if self.DATABASE_URL and not self.DB_NAME:
@@ -62,4 +60,24 @@ def get_read_only_session() -> Generator[Session, None, None]:
         yield session
     finally:
         session.rollback()
+        session.close()
+
+
+@lru_cache(maxsize=1)
+def get_write_session_factory() -> sessionmaker[Session]:
+    engine = create_engine(get_mcp_settings().sqlalchemy_url(), pool_pre_ping=True)
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+@contextmanager
+def get_write_session() -> Generator[Session, None, None]:
+    """Commit successful operations and roll back failures."""
+    session = get_write_session_factory()()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
         session.close()

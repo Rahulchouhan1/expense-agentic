@@ -6,10 +6,9 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from apps.api.flow_debug import pause_flow
 from apps.api.claim_drafts import DraftConflict, DraftResponse
-from apps.api.repositories.policy_repo import fiscal_year_for
 from apps.mcp.schemas import DuplicateCheckResult, ExpensePolicyResult, PolicyOptions
 from apps.worker.mcp_client import ExpenseMCPClient
-from packages.domain.rules import amount_findings
+from packages.domain.rules import amount_findings, bill_date_findings, exceeds_budget, fiscal_year_for
 
 
 class PolicyUnavailable(RuntimeError):
@@ -40,7 +39,7 @@ def review_budget(policy: ExpensePolicyResult, claimed_paise: int) -> BudgetRevi
         return BudgetReview(status="pending", message="No remaining budget was available for this branch and period. Budget review is pending.")
     remaining = Decimal(str(policy.remaining_amount)).quantize(Decimal("0.01"))
     amount = Decimal(claimed_paise) / 100
-    if amount > remaining:
+    if exceeds_budget(amount, remaining):
         return BudgetReview(status="exception_required", message=(
             f"The claim exceeds the remaining INR {remaining:,.2f}. Budget exception approval is required."
         ))
@@ -99,45 +98,38 @@ async def check_policy(draft: DraftResponse, body: PolicyInput) -> PolicyReview:
             if not result.ok:
                 raise PolicyUnavailable("The policy lookup failed.")
             policy = ExpensePolicyResult.model_validate(result.data)
+            if not policy.found or policy.expense_id != body.expense_id:
+                return PolicyReview(status="pending", message="No unique policy matched the selected expense type.")
+
+            today_utc = datetime.now(timezone.utc).date()
+            findings = bill_date_findings(body.receipt_date, today_utc)
+            date_invalid = bool(findings)
+            if draft.amount_check and draft.amount_check.receipt_paise is not None:
+                findings.extend(amount_findings(draft.claimed_paise, draft.amount_check.receipt_paise))
+            if findings:
+                return PolicyReview(
+                    status="needs_correction",
+                    expense_name=expense.name,
+                    expense_group=policy.expense_category,
+                    vendor_required=policy.is_vendor_required,
+                    correction_field="receipt_date" if date_invalid else "amount",
+                    findings=findings,
+                    message=findings[0],
+                )
+
+            names = {page.vendor.value.strip().casefold() for page in draft.pages if page.vendor and page.vendor.value.strip()}
+            if policy.is_vendor_required and not body.confirmed_vendor and len(names) != 1:
+                return PolicyReview(
+                    status="needs_correction", vendor_required=True,
+                    correction_field="confirmed_vendor",
+                    expense_name=expense.name, expense_group=policy.expense_category,
+                    message="This expense type requires a vendor. Confirm the vendor from the receipt.",
+                )
+
+            duplicate = await review_duplicate(draft, body, client)
     except (PolicyUnavailable, OSError, TimeoutError, ValidationError, RuntimeError):
         return PolicyReview(status="pending", message="Policy is unavailable. Try the check again later.")
 
-    if not policy.found or policy.expense_id != body.expense_id:
-        return PolicyReview(status="pending", message="No unique policy matched the selected expense type.")
-
-    today_utc = datetime.now(timezone.utc).date()
-    bill_age_days = (today_utc - body.receipt_date).days
-    findings: list[str] = []
-    date_invalid = bill_age_days < 0 or bill_age_days > 45
-    if bill_age_days < 0:
-        findings.append(
-            f"Bill date {body.receipt_date.isoformat()} cannot be in the future (today is {today_utc.isoformat()})."
-        )
-    elif bill_age_days > 45:
-        findings.append("Provide a bill dated within the last 45 days.")
-    if draft.amount_check and draft.amount_check.receipt_paise is not None:
-        findings.extend(amount_findings(draft.claimed_paise, draft.amount_check.receipt_paise))
-    if findings:
-        return PolicyReview(
-            status="needs_correction",
-            expense_name=expense.name,
-            expense_group=policy.expense_category,
-            vendor_required=policy.is_vendor_required,
-            correction_field="receipt_date" if date_invalid else "amount",
-            findings=findings,
-            message=findings[0],
-        )
-
-    names = {page.vendor.value.strip().casefold() for page in draft.pages if page.vendor and page.vendor.value.strip()}
-    if policy.is_vendor_required and not body.confirmed_vendor and len(names) != 1:
-        return PolicyReview(
-            status="needs_correction", vendor_required=True,
-            correction_field="confirmed_vendor",
-            expense_name=expense.name, expense_group=policy.expense_category,
-            message="This expense type requires a vendor. Confirm the vendor from the receipt.",
-        )
-
-    duplicate = await review_duplicate(draft, body)
     budget = (
         review_budget(policy, draft.claimed_paise)
         if duplicate.status in {"clear", "possible_match"}
@@ -183,7 +175,7 @@ def receipt_reference(draft: DraftResponse, body: PolicyInput) -> str:
     return body.bill_number or (references.pop() if len(references) == 1 else "")
 
 
-async def review_duplicate(draft: DraftResponse, body: PolicyInput) -> DuplicateReview:
+async def review_duplicate(draft: DraftResponse, body: PolicyInput, client: ExpenseMCPClient) -> DuplicateReview:
     number = receipt_reference(draft, body)
     if not number:
         return DuplicateReview(status="needs_reference", message=(
@@ -191,12 +183,11 @@ async def review_duplicate(draft: DraftResponse, body: PolicyInput) -> Duplicate
             "If it has no number, the duplicate check remains pending."
         ))
     try:
-        async with ExpenseMCPClient() as client:
-            result = await client.call_tool("check_duplicate", {
-                "branch_id": body.branch_id, "bill_date": body.receipt_date.isoformat(),
-                "bill_number": number, "bill_amount": draft.claimed_paise / 100,
-                "trace_id": str(draft.id),
-            })
+        result = await client.call_tool("check_duplicate", {
+            "branch_id": body.branch_id, "bill_date": body.receipt_date.isoformat(),
+            "bill_number": number, "bill_amount": draft.claimed_paise / 100,
+            "trace_id": str(draft.id),
+        })
         if not result.ok:
             raise PolicyUnavailable("Duplicate lookup failed.")
         match = DuplicateCheckResult.model_validate(result.data)

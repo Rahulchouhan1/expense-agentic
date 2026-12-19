@@ -1,61 +1,63 @@
-const appShell = document.querySelector("#app-shell");
-const authScreen = document.querySelector("#auth-screen");
-const loginForm = document.querySelector("#login-form");
-const loginUsername = document.querySelector("#login-username");
-const loginPassword = document.querySelector("#login-password");
-const loginError = document.querySelector("#login-error");
-const loginSubmit = document.querySelector("#login-submit");
-const userCard = document.querySelector("#user-card");
-const userFullName = document.querySelector("#user-full-name");
-const userRoleBadge = document.querySelector("#user-role-badge");
-const userMeta = document.querySelector("#user-meta");
-const userBranchPill = document.querySelector("#user-branch-pill");
-const activeBranchSelect = document.querySelector("#active-branch-select");
-const tempPasswordNote = document.querySelector("#temp-password-note");
-const logoutBtn = document.querySelector("#logout-btn");
-const sidebar = document.querySelector("#sidebar");
-const openSidebarBtn = document.querySelector("#open-sidebar");
-const closeSidebarBtn = document.querySelector("#close-sidebar");
-const toggleInspectorBtn = document.querySelector("#toggle-inspector");
-const themeToggleBtn = document.querySelector("#theme-toggle");
+const byId = (id) => document.getElementById(id);
 
-const form = document.querySelector("#receipt-form");
-const fileInput = document.querySelector("#receipt");
-const extractButton = document.querySelector("#extract");
-const status = document.querySelector("#status");
-const preview = document.querySelector("#preview");
-const openPreview = document.querySelector("#open-preview");
-const results = document.querySelector("#results");
-const emptyResults = document.querySelector("#empty-results");
-const sourceLabel = document.querySelector("#source");
-const pageControl = document.querySelector("#page-control");
-const pageSelect = document.querySelector("#page");
-const fieldList = document.querySelector("#fields");
+const appShell = byId("app-shell");
+const authScreen = byId("auth-screen");
+const loginForm = byId("login-form");
+const loginUsername = byId("login-username");
+const loginPassword = byId("login-password");
+const loginError = byId("login-error");
+const loginSubmit = byId("login-submit");
+const userCard = byId("user-card");
+const userFullName = byId("user-full-name");
+const userRoleBadge = byId("user-role-badge");
+const userMeta = byId("user-meta");
+const userBranchPill = byId("user-branch-pill");
+const activeBranchSelect = byId("active-branch-select");
+const tempPasswordNote = byId("temp-password-note");
+const logoutBtn = byId("logout-btn");
+const sidebar = byId("sidebar");
+const openSidebarBtn = byId("open-sidebar");
+const closeSidebarBtn = byId("close-sidebar");
+const toggleInspectorBtn = byId("toggle-inspector");
+const themeToggleBtn = byId("theme-toggle");
 
-const conversationForm = document.querySelector("#conversation-form");
-const conversationPanel = document.querySelector("#conversation-panel");
-const manualPanel = document.querySelector("#manual-panel");
-const emptyState = document.querySelector("#empty-state");
-const threadScroll = document.querySelector("#thread-scroll");
-const threadTitle = document.querySelector("#thread-title");
-const agentStatusPill = document.querySelector("#agent-status-pill");
-const revisionBadge = document.querySelector("#revision-badge");
-const checksInspector = document.querySelector("#checks-inspector");
-const recentSessionsList = document.querySelector("#recent-sessions");
+const form = byId("receipt-form");
+const fileInput = byId("receipt");
+const extractButton = byId("extract");
+const status = byId("status");
+const preview = byId("preview");
+const openPreview = byId("open-preview");
+const results = byId("results");
+const emptyResults = byId("empty-results");
+const sourceLabel = byId("source");
+const pageControl = byId("page-control");
+const pageSelect = byId("page");
+const fieldList = byId("fields");
 
-const conversationFile = document.querySelector("#conversation-file");
-const attachedReceipt = document.querySelector("#attached-receipt");
-const composerAttachments = document.querySelector("#composer-attachments");
-const clearAttachmentBtn = document.querySelector("#clear-attachment");
-const composerDropzone = document.querySelector("#composer-dropzone");
-const messageInput = document.querySelector("#claim-message");
-const sendButton = document.querySelector("#send-message");
-const attachButton = document.querySelector("#attach-receipt");
-const replacementFile = document.querySelector("#replacement-file");
-const newClaimButton = document.querySelector("#new-claim");
-const conversation = document.querySelector("#conversation");
-const draftSummary = document.querySelector("#draft-summary");
-const modeButton = document.querySelector("#change-mode");
+const conversationForm = byId("conversation-form");
+const conversationPanel = byId("conversation-panel");
+const manualPanel = byId("manual-panel");
+const emptyState = byId("empty-state");
+const threadScroll = byId("thread-scroll");
+const threadTitle = byId("thread-title");
+const agentStatusPill = byId("agent-status-pill");
+const revisionBadge = byId("revision-badge");
+const checksInspector = byId("checks-inspector");
+const recentSessionsList = byId("recent-sessions");
+
+const conversationFile = byId("conversation-file");
+const attachedReceipt = byId("attached-receipt");
+const composerAttachments = byId("composer-attachments");
+const clearAttachmentBtn = byId("clear-attachment");
+const composerDropzone = byId("composer-dropzone");
+const messageInput = byId("claim-message");
+const sendButton = byId("send-message");
+const attachButton = byId("attach-receipt");
+const replacementFile = byId("replacement-file");
+const newClaimButton = byId("new-claim");
+const conversation = byId("conversation");
+const draftSummary = byId("draft-summary");
+const modeButton = byId("change-mode");
 
 const tabButtons = document.querySelectorAll(".inspector-tabs .tab-btn");
 const tabPanels = document.querySelectorAll(".inspector-body .tab-panel");
@@ -91,14 +93,19 @@ const sourceLabels = {
 };
 
 const formatINR = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
-const expenseFlowDebug = new URLSearchParams(location.search).get("debug") === "1";
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
 let receiptId = null;
 let previewUrl = null;
 let pages = [];
 let draft = null;
 let conversationReceiptId = null;
-let currentPolicyState = null;
 let preClaimHistory = [];
 
 // Theme initialization
@@ -156,58 +163,6 @@ function setStatus(message, state = "") {
   status.dataset.state = state;
 }
 
-let activePlanCard = null;
-
-function renderAgentPlan(steps, title = "Agent plan") {
-  if (!Array.isArray(steps) || !steps.length) return;
-  if (!activePlanCard || !activePlanCard.el.isConnected) {
-    const li = document.createElement("li");
-    li.className = "message message-assistant";
-    const card = document.createElement("div");
-    card.className = "agent-plan-card";
-    const header = document.createElement("div");
-    header.className = "agent-plan-header";
-    const titleEl = document.createElement("span");
-    const countEl = document.createElement("span");
-    countEl.className = "mono-badge";
-    header.append(titleEl, countEl);
-    const list = document.createElement("ol");
-    list.className = "agent-plan-list";
-    card.append(header, list);
-    li.append(card);
-    conversation.append(li);
-    activePlanCard = { el: li, titleEl, countEl, list };
-  }
-  activePlanCard.titleEl.textContent = title;
-  const doneCount = steps.filter((s) => s.status === "done").length;
-  activePlanCard.countEl.textContent = `${doneCount}/${steps.length} steps`;
-  activePlanCard.list.replaceChildren();
-  for (const step of steps) {
-    const row = document.createElement("li");
-    row.className = "agent-plan-step";
-    row.dataset.state = step.status || "pending";
-    const dot = document.createElement("span");
-    dot.className = "plan-dot";
-    dot.setAttribute("aria-hidden", "true");
-    const label = document.createElement("span");
-    label.textContent = step.label || step.title || "";
-    row.append(dot, label);
-    activePlanCard.list.append(row);
-  }
-  syncEmptyState();
-  scrollThreadToBottom();
-}
-
-function syncPipelineFromDraft(currentDraft, policyMeta = null) {
-  if (!currentDraft) {
-    activePlanCard = null;
-    return;
-  }
-  if (policyMeta?.planSteps) {
-    renderAgentPlan(policyMeta.planSteps, policyMeta.planTitle || "Dynamic agent plan");
-  }
-}
-
 // Recent sessions list (Claude/Codex thread sidebar)
 function readSessionHistory() {
   if (!currentUser) return [];
@@ -218,15 +173,17 @@ function readSessionHistory() {
   }
 }
 
+function draftTitle(currentDraft) {
+  const amount = currentDraft.claimed_paise;
+  return [currentDraft.category || "Expense claim", amount != null ? formatINR.format(amount / 100) : null]
+    .filter(Boolean).join(" · ");
+}
+
 function saveSessionHistory(currentDraft) {
   if (!currentDraft?.id || !currentUser) return;
-  const titleParts = [
-    currentDraft.category || "Expense claim",
-    currentDraft.claimed_paise != null ? formatINR.format(currentDraft.claimed_paise / 100) : null,
-  ].filter(Boolean);
   const entry = {
     id: currentDraft.id,
-    title: titleParts.join(" · "),
+    title: draftTitle(currentDraft),
     status: currentDraft.status,
     updatedAt: Date.now(),
   };
@@ -246,18 +203,12 @@ async function syncServerDraftHistory() {
       renderSessionHistory();
       return;
     }
-    const mapped = rows.map((item) => {
-      const titleParts = [
-        item.category || "Expense claim",
-        item.claimed_paise != null ? formatINR.format(item.claimed_paise / 100) : null,
-      ].filter(Boolean);
-      return {
-        id: item.id,
-        title: titleParts.join(" · "),
-        status: `rev ${item.revision}`,
-        updatedAt: item.updated_at ? Date.parse(item.updated_at) : Date.now(),
-      };
-    });
+    const mapped = rows.map((item) => ({
+      id: item.id,
+      title: draftTitle(item),
+      status: `rev ${item.revision}`,
+      updatedAt: item.updated_at ? Date.parse(item.updated_at) : Date.now(),
+    }));
     localStorage.setItem(userHistoryKey(), JSON.stringify(mapped.slice(0, 12)));
     renderSessionHistory();
   } catch {
@@ -270,21 +221,16 @@ function renderSessionHistory() {
   const items = readSessionHistory();
   recentSessionsList.replaceChildren();
   if (!items.length) {
-    const empty = document.createElement("li");
-    empty.className = "session-empty";
-    empty.textContent = "No recent sessions yet.";
+    const empty = element("li", "session-empty", "No recent sessions yet.");
     recentSessionsList.append(empty);
     return;
   }
   for (const item of items) {
-    const li = document.createElement("li");
-    li.className = "session-item" + (draft?.id === item.id ? " is-active" : "");
+    const li = element("li", "session-item" + (draft?.id === item.id ? " is-active" : ""));
     const btn = document.createElement("button");
     btn.type = "button";
-    const name = document.createElement("span");
-    name.textContent = item.title;
-    const meta = document.createElement("small");
-    meta.textContent = (item.status || "draft").replaceAll("_", " ");
+    const name = element("span", null, item.title);
+    const meta = element("small", null, (item.status || "draft").replaceAll("_", " "));
     btn.append(name, meta);
     btn.addEventListener("click", () => {
       sidebar.classList.remove("is-open");
@@ -303,30 +249,20 @@ let traceOwnerDraftId = null;
 const traceGroups = [];
 
 function createTraceElement(title) {
-  const li = document.createElement("li");
-  li.className = "message message-assistant";
-  const details = document.createElement("details");
-  details.className = "agent-trace";
+  const li = element("li", "message message-assistant");
+  const details = element("details", "agent-trace");
   details.open = true;
   details.dataset.status = "running";
 
   const summary = document.createElement("summary");
-  const spinner = document.createElement("span");
-  spinner.className = "trace-spinner";
+  const spinner = element("span", "trace-spinner");
   spinner.setAttribute("aria-hidden", "true");
-  const titleSpan = document.createElement("span");
-  titleSpan.className = "trace-title";
-  titleSpan.textContent = title;
-  const metaSpan = document.createElement("span");
-  metaSpan.className = "trace-meta";
-  metaSpan.textContent = "running…";
-  const chevron = document.createElement("span");
-  chevron.className = "trace-chevron";
-  chevron.textContent = "▸";
+  const titleSpan = element("span", "trace-title", title);
+  const metaSpan = element("span", "trace-meta", "running…");
+  const chevron = element("span", "trace-chevron", "▸");
   summary.append(spinner, titleSpan, metaSpan, chevron);
 
-  const stepsList = document.createElement("ul");
-  stepsList.className = "trace-steps";
+  const stepsList = element("ul", "trace-steps");
   details.append(summary, stepsList);
   li.append(details);
 
@@ -355,16 +291,12 @@ function beginTrace(title = "Agent reasoning & tools") {
 function addTraceStep(label, toolTag = null) {
   if (!activeTrace) beginTrace("Agent activity");
   activeTrace.stepCount += 1;
-  const row = document.createElement("li");
-  row.className = "trace-step";
+  const row = element("li", "trace-step");
   if (toolTag) {
-    const tag = document.createElement("span");
-    tag.className = "trace-tool-tag";
-    tag.textContent = toolTag;
+    const tag = element("span", "trace-tool-tag", toolTag);
     row.append(tag);
   }
-  const text = document.createElement("span");
-  text.textContent = label;
+  const text = element("span", null, label);
   row.append(text);
   activeTrace.stepsList.append(row);
   activeTrace.metaSpan.textContent = `${activeTrace.stepCount} step${activeTrace.stepCount === 1 ? "" : "s"}`;
@@ -382,20 +314,13 @@ function endTrace(statusValue = "done", finalTitle = null) {
 }
 
 function renderCheckCard(title, badgeText, badgeKind, bodyText) {
-  const item = document.createElement("li");
-  item.className = "message message-assistant";
-  const card = document.createElement("div");
-  card.className = "agent-card";
-  const header = document.createElement("div");
-  header.className = "agent-card-header";
-  const strong = document.createElement("strong");
-  strong.textContent = title;
-  const badge = document.createElement("span");
-  badge.className = `badge ${badgeKind}`;
-  badge.textContent = badgeText;
+  const item = element("li", "message message-assistant");
+  const card = element("div", "agent-card");
+  const header = element("div", "agent-card-header");
+  const strong = element("strong", null, title);
+  const badge = element("span", `badge ${badgeKind}`, badgeText);
   header.append(strong, badge);
-  const body = document.createElement("p");
-  body.textContent = bodyText;
+  const body = element("p", null, bodyText);
   card.append(header, body);
   item.append(card);
   conversation.append(item);
@@ -405,36 +330,25 @@ function renderCheckCard(title, badgeText, badgeKind, bodyText) {
 }
 
 function updateInspectorChecks(currentDraft, policyData = null) {
-  if (policyData !== undefined && policyData !== null) currentPolicyState = policyData;
   if (!checksInspector) return;
   checksInspector.replaceChildren();
 
-  if (!currentDraft && !currentPolicyState) {
-    const empty = document.createElement("p");
-    empty.className = "empty-results";
-    empty.textContent = "Amount reconciliation, duplicate lookup, and branch budget checks will appear here as the agent runs.";
+  if (!currentDraft && !policyData) {
+    const empty = element("p", "empty-results", "Amount reconciliation, duplicate lookup, and branch budget checks will appear here as the agent runs.");
     checksInspector.append(empty);
     return;
   }
 
   const addRow = (title, badgeLabel, kind, text, kv = "") => {
-    const row = document.createElement("div");
-    row.className = "check-row";
-    const top = document.createElement("div");
-    top.className = "check-row-top";
-    const heading = document.createElement("span");
-    heading.textContent = title;
-    const badge = document.createElement("span");
-    badge.className = `badge ${kind}`;
-    badge.textContent = badgeLabel;
+    const row = element("div", "check-row");
+    const top = element("div", "check-row-top");
+    const heading = element("span", null, title);
+    const badge = element("span", `badge ${kind}`, badgeLabel);
     top.append(heading, badge);
-    const p = document.createElement("p");
-    p.textContent = text;
+    const p = element("p", null, text);
     row.append(top, p);
     if (kv) {
-      const meta = document.createElement("div");
-      meta.className = "check-kv";
-      meta.textContent = kv;
+      const meta = element("div", "check-kv", kv);
       row.append(meta);
     }
     checksInspector.append(row);
@@ -453,8 +367,8 @@ function updateInspectorChecks(currentDraft, policyData = null) {
     );
   }
 
-  if (currentPolicyState?.inputs) {
-    const inp = currentPolicyState.inputs;
+  if (policyData?.inputs) {
+    const inp = policyData.inputs;
     addRow(
       "Resolved policy inputs",
       "catalog",
@@ -464,7 +378,7 @@ function updateInspectorChecks(currentDraft, policyData = null) {
     );
   }
 
-  const res = currentPolicyState?.result;
+  const res = policyData?.result;
   if (res) {
     addRow(
       "Vendor & policy rule",
@@ -490,18 +404,10 @@ window.agentUI = {
   endTrace,
   renderCheckCard,
   updateInspectorChecks,
-  syncPipelineFromDraft,
-  renderAgentPlan,
   setAgentStatus,
   selectInspectorTab,
   scrollThreadToBottom,
   autoResizeTextarea,
-  getCurrentUser() {
-    return currentUser;
-  },
-  getActiveBranchId() {
-    return currentUser?.selected_branch_id ?? currentUser?.default_branch_id ?? null;
-  },
   replaySessionTraces() {
     for (const trace of traceGroups) {
       if (!trace.el.isConnected) conversation.append(trace.el);
@@ -513,6 +419,7 @@ window.agentUI = {
 
 function showPage(index) {
   const page = pages[index];
+  if (!page) return;
   sourceLabel.textContent = sourceLabels[page.source];
   sourceLabel.hidden = false;
   fieldList.replaceChildren();
@@ -520,22 +427,27 @@ function showPage(index) {
   const entries = fields.filter(([key]) => page[key]).map(([key, label]) => [label, page[key]]);
   for (const field of page.additional_fields ?? []) entries.push([field.label, field]);
   for (const [label, field] of entries) {
-    const row = document.createElement("div");
-    row.className = "field";
-    const title = document.createElement("dt");
-    title.textContent = label;
-    const value = document.createElement("dd");
-    value.textContent = field?.value ?? field?.total_as_written ?? "Not found";
-    if (field) {
-      const evidence = document.createElement("small");
-      evidence.textContent = `Page ${page.page_number} · "${field.evidence}"`;
-      value.append(evidence);
-    } else {
-      value.className = "missing";
-    }
+    const row = element("div", "field");
+    const title = element("dt", null, label);
+    const value = element("dd", null, field?.value ?? field?.total_as_written ?? "Not found");
+    value.append(element("small", null, `Page ${page.page_number} · "${field.evidence}"`));
     row.append(title, value);
     fieldList.append(row);
   }
+}
+
+function renderReceiptPages(receiptPages = []) {
+  pages = receiptPages;
+  pageSelect.replaceChildren(...pages.map((page, index) => new Option(`Page ${page.page_number}`, index)));
+  pageControl.hidden = pages.length < 2;
+  results.hidden = !pages.length;
+  emptyResults.hidden = Boolean(pages.length);
+  sourceLabel.hidden = !pages.length;
+  if (!pages.length) return;
+
+  pageSelect.selectedIndex = Math.max(0, pages.findIndex((page) => page.source !== "unreadable"));
+  showPage(pageSelect.selectedIndex);
+  selectInspectorTab("tab-extracted");
 }
 
 async function showPreview(file, input = fileInput) {
@@ -572,32 +484,30 @@ async function post(url, body, headers) {
   return payload;
 }
 
+async function uploadReceipt(file) {
+  const data = new FormData();
+  data.append("file", file);
+  const response = await post("/receipts", data);
+  return response.receipt_id;
+}
+
 fileInput.addEventListener("change", () => {
   receiptId = null;
-  pages = [];
-  results.hidden = true;
-  emptyResults.hidden = false;
-  sourceLabel.hidden = true;
-  openPreview.hidden = true;
-  openPreview.removeAttribute("href");
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = null;
-  const placeholder = document.createElement("p");
-  placeholder.textContent = "Your receipt preview will appear here.";
-  preview.replaceChildren(placeholder);
+  renderReceiptPages();
+  resetPreview();
   setStatus("");
   extractButton.textContent = "Upload and check";
   const file = fileInput.files[0];
   if (file && file.size <= maxBytes) {
     showPreview(file, fileInput).catch(() => {
-      placeholder.textContent = "Preview unavailable. You can still try extraction.";
+      preview.textContent = "Preview unavailable. You can still try extraction.";
     });
   }
 });
 
 pageSelect.addEventListener("change", () => showPage(Number(pageSelect.value)));
 
-form.addEventListener("submit", async (event) => {
+async function submitManualReview(event) {
   event.preventDefault();
   const file = fileInput.files[0];
   if (!file) return;
@@ -622,9 +532,7 @@ form.addEventListener("submit", async (event) => {
   try {
     if (!receiptId) {
       setStatus("Uploading receipt…");
-      const data = new FormData();
-      data.append("file", file);
-      receiptId = (await post("/receipts", data)).receipt_id;
+      receiptId = await uploadReceipt(file);
     }
     setStatus("Reading receipt…");
     const review = await post(
@@ -632,25 +540,12 @@ form.addEventListener("submit", async (event) => {
       JSON.stringify(claim),
       { "Content-Type": "application/json" }
     );
-    pages = review.pages;
-    pageSelect.replaceChildren(...pages.map(
-      (page, index) => new Option(`Page ${page.page_number}`, index)
-    ));
-    pageControl.hidden = pages.length < 2;
-    const firstReadable = pages.findIndex((page) => page.source !== "unreadable");
-    if (pages.length) {
-      pageSelect.selectedIndex = Math.max(0, firstReadable);
-      showPage(pageSelect.selectedIndex);
-      results.hidden = false;
-      emptyResults.hidden = true;
-      selectInspectorTab("tab-extracted");
-    }
+    renderReceiptPages(review.pages);
     const check = review.amount_check;
     updateInspectorChecks({ amount_check: check }, null);
     if (check.status === "mismatch") {
-      const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
       setStatus(
-        `You claimed ${inr.format(check.claimed_paise / 100)}. The receipt shows ${inr.format(check.receipt_paise / 100)}. Check the claimed amount against the original.`,
+        `You claimed ${formatINR.format(check.claimed_paise / 100)}. The receipt shows ${formatINR.format(check.receipt_paise / 100)}. Check the claimed amount against the original.`,
         "mismatch"
       );
       setAgentStatus("Mismatch", "attention");
@@ -666,7 +561,8 @@ form.addEventListener("submit", async (event) => {
     extractButton.disabled = false;
     extractButton.textContent = receiptId ? "Check again" : "Upload and check";
   }
-});
+}
+form.addEventListener("submit", submitManualReview);
 
 function appendInlineMarkdown(parent, text) {
   const tokenRe = /`([^`\n]+)`|\*\*([^*\n]+(?:\*[^*\n]+)*)\*\*|\*([^*\s](?:[^*\n]*[^*\s])?)\*/g;
@@ -677,8 +573,7 @@ function appendInlineMarkdown(parent, text) {
       parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
     }
     if (match[1] !== undefined) {
-      const code = document.createElement("code");
-      code.textContent = match[1];
+      const code = element("code", null, match[1]);
       parent.append(code);
     } else if (match[2] !== undefined) {
       const strong = document.createElement("strong");
@@ -697,8 +592,7 @@ function appendInlineMarkdown(parent, text) {
 }
 
 function renderAssistantContent(text) {
-  const container = document.createElement("div");
-  container.className = "message-body";
+  const container = element("div", "message-body");
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
   let activeList = null;
   let activeListTag = null;
@@ -724,8 +618,7 @@ function renderAssistantContent(text) {
     if (headingMatch) {
       flushParagraph();
       flushList();
-      const h = document.createElement("p");
-      h.className = "msg-heading";
+      const h = element("p", "msg-heading");
       const strong = document.createElement("strong");
       appendInlineMarkdown(strong, headingMatch[1]);
       h.append(strong);
@@ -763,19 +656,14 @@ function renderAssistantContent(text) {
 }
 
 function chatLine(role, content) {
-  const item = document.createElement("li");
-  item.className = "message message-" + role;
-  const header = document.createElement("div");
-  header.className = "message-role";
+  const item = element("li", "message message-" + role);
+  const header = element("div", "message-role");
   if (role === "assistant") {
-    const avatar = document.createElement("span");
-    avatar.className = "role-avatar";
-    avatar.textContent = "₹";
+    const avatar = element("span", "role-avatar", "₹");
     avatar.setAttribute("aria-hidden", "true");
     header.append(avatar);
   }
-  const speaker = document.createElement("span");
-  speaker.textContent = role === "employee" ? "You" : "Expense Agent";
+  const speaker = element("span", null, role === "employee" ? "You" : "Expense Agent");
   header.append(speaker);
   let body;
   if (role === "assistant") {
@@ -791,19 +679,6 @@ function chatLine(role, content) {
   return item;
 }
 
-function addActivity(message) {
-  const tag = message.toLowerCase().includes("receipt")
-    ? "vision.extract"
-    : message.toLowerCase().includes("interpreting")
-      ? "llm.parse_intent"
-      : message.toLowerCase().includes("policy")
-        ? "mcp.policy"
-        : "workflow";
-  if (!activeTrace) beginTrace("Agent workflow execution");
-  addTraceStep(message, tag);
-  return activeTrace.el;
-}
-
 async function streamUnifiedTurn(payload) {
   const response = await fetch("/agent/turn/stream", {
     method: "POST",
@@ -813,7 +688,9 @@ async function streamUnifiedTurn(payload) {
   if (!response.ok) {
     if (response.status === 401) showLoginScreen("Your session expired. Please sign in again.");
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status}).`);
+    const error = new Error(typeof body?.detail === "string" ? body.detail : `Request failed (HTTP ${response.status}).`);
+    error.status = response.status;
+    throw error;
   }
   if (!response.body) throw new Error("The agent stream is unavailable.");
 
@@ -827,7 +704,6 @@ async function streamUnifiedTurn(payload) {
       for (const line of lines) {
         if (!line) continue;
         const event = JSON.parse(line);
-        if (event.type === "plan") renderAgentPlan(event.steps, event.title || "Agent plan");
         if (event.type === "thought") addTraceStep(event.message, "agent.plan");
         if (event.type === "tool_call") addTraceStep(event.message || `Calling ${event.tool}`, event.tool || "tool");
         if (event.type === "tool_result") addTraceStep(event.message || `${event.tool} completed`, event.tool ? `${event.tool}:done` : "tool.result");
@@ -863,6 +739,18 @@ function setAttachmentChip(label) {
   clearAttachmentBtn.hidden = Boolean(draft);
 }
 
+function setReceiptButton(label) {
+  attachButton.title = label;
+  attachButton.setAttribute("aria-label", label);
+  attachButton.querySelector(".attach-label").textContent = label;
+}
+
+function setConversationBusy(busy) {
+  for (const control of [sendButton, conversationFile, messageInput, modeButton, newClaimButton, attachButton]) {
+    control.disabled = busy;
+  }
+}
+
 function syncDraftChrome(updatedDraft) {
   if (traceOwnerDraftId && traceOwnerDraftId !== updatedDraft.id) {
     traceGroups.length = 0;
@@ -872,20 +760,13 @@ function syncDraftChrome(updatedDraft) {
 
   conversationReceiptId = draft.receipt_id;
   if (currentUser) sessionStorage.setItem(userDraftKey(), draft.id);
-  attachButton.title = "Replace receipt";
-  attachButton.setAttribute("aria-label", attachButton.title);
-  attachButton.querySelector(".attach-label").textContent = "Replace receipt";
+  setReceiptButton("Replace receipt");
   setAttachmentChip("Receipt attached");
-  sendButton.textContent = "Send reply";
   messageInput.value = "";
   autoResizeTextarea();
   messageInput.placeholder = "Reply to the agent or ask a question…";
 
-  const titleLabel = [
-    draft.category || "Expense Claim",
-    draft.claimed_paise === null ? null : formatINR.format(draft.claimed_paise / 100),
-  ].filter(Boolean).join(" · ");
-  threadTitle.textContent = titleLabel;
+  threadTitle.textContent = draftTitle(draft);
   draftSummary.textContent = `Draft ${draft.id.slice(0, 8)} · rev ${draft.revision}`;
   draftSummary.hidden = false;
   revisionBadge.textContent = `rev ${draft.revision}`;
@@ -893,17 +774,7 @@ function syncDraftChrome(updatedDraft) {
 
   saveSessionHistory(draft);
 
-  pages = draft.pages;
-  pageSelect.replaceChildren(...pages.map((page, index) => new Option(`Page ${page.page_number}`, index)));
-  pageControl.hidden = pages.length < 2;
-  results.hidden = !pages.length;
-  emptyResults.hidden = Boolean(pages.length);
-  sourceLabel.hidden = !pages.length;
-  if (pages.length) {
-    pageSelect.selectedIndex = Math.max(0, pages.findIndex((page) => page.source !== "unreadable"));
-    showPage(pageSelect.selectedIndex);
-    selectInspectorTab("tab-extracted");
-  }
+  renderReceiptPages(draft.pages);
   if (!previewUrl) {
     const savedReceipt = "/claims/drafts/" + encodeURIComponent(draft.id) + "/receipt?revision=" + draft.revision;
     openPreview.href = savedReceipt;
@@ -913,7 +784,6 @@ function syncDraftChrome(updatedDraft) {
 }
 
 function showDraft(updatedDraft) {
-  currentPolicyState = null;
   syncDraftChrome(updatedDraft);
 
   const statusMap = {
@@ -937,14 +807,12 @@ function resetPreview() {
   previewUrl = null;
   openPreview.hidden = true;
   openPreview.removeAttribute("href");
-  const placeholder = document.createElement("p");
-  placeholder.textContent = "Your receipt preview will appear here.";
+  const placeholder = element("p", null, "Your receipt preview will appear here.");
   preview.replaceChildren(placeholder);
 }
 
 function startAnotherDraft() {
   draft = null;
-  currentPolicyState = null;
   preClaimHistory = [];
   activeTrace = null;
   traceOwnerDraftId = null;
@@ -954,24 +822,18 @@ function startAnotherDraft() {
   if (currentUser) sessionStorage.removeItem(userDraftKey());
   conversationForm.reset();
   autoResizeTextarea();
-  attachButton.title = "Attach receipt";
-  attachButton.setAttribute("aria-label", attachButton.title);
-  attachButton.querySelector(".attach-label").textContent = "Attach receipt";
+  setReceiptButton("Attach receipt");
   setAttachmentChip("");
-  sendButton.textContent = "Send reply";
   messageInput.placeholder = "Describe your expense (e.g., Raise a travel expense for ₹1,850) or drop a receipt…";
   threadTitle.textContent = "New Expense Claim";
   draftSummary.hidden = true;
   revisionBadge.hidden = true;
   setAgentStatus("Ready", "idle");
-  syncPipelineFromDraft(null);
   renderSessionHistory();
   conversation.replaceChildren();
   syncEmptyState();
   updateInspectorChecks(null, null);
-  results.hidden = true;
-  emptyResults.hidden = false;
-  sourceLabel.hidden = true;
+  renderReceiptPages();
   resetPreview();
   setStatus("");
 }
@@ -982,9 +844,7 @@ modeButton.addEventListener("click", () => {
   conversationPanel.hidden = manual;
   modeButton.textContent = manual ? "Switch to Agent Workspace" : "Enter details manually";
   threadTitle.textContent = manual ? "Manual Receipt Verification" : (draft ? threadTitle.textContent : "New Expense Claim");
-  results.hidden = true;
-  emptyResults.hidden = false;
-  sourceLabel.hidden = true;
+  renderReceiptPages();
   resetPreview();
   setStatus("");
   if (!manual && draft) showDraft(draft);
@@ -1026,6 +886,7 @@ async function restoreDraft(id) {
     return;
   }
   if (response.ok) {
+    if (draft?.id !== id) resetPreview();
     showDraft(await response.json());
   } else if (response.status === 404) {
     if (currentUser) sessionStorage.removeItem(userDraftKey());
@@ -1087,16 +948,15 @@ if (composerDropzone) {
   });
 }
 
-conversationForm.addEventListener("submit", async (event) => {
+async function sendReply(event) {
   event.preventDefault();
+  if (sendButton.disabled) return;
   const message = messageInput.value.trim();
-  if (expenseFlowDebug) debugger; // Inspect the employee message.
   if (!message) {
     setStatus("Enter a message about your claim.", "error");
     return;
   }
-  sendButton.disabled = conversationFile.disabled = messageInput.disabled = true;
-  modeButton.disabled = newClaimButton.disabled = attachButton.disabled = true;
+  setConversationBusy(true);
   setAgentStatus("Thinking…", "working");
   try {
     if (await handlePolicyReply(message)) return;
@@ -1114,11 +974,8 @@ conversationForm.addEventListener("submit", async (event) => {
       }
       beginTrace("Uploading receipt");
       addTraceStep(`Uploading ${selected.name}`, "upload.receipt");
-      const data = new FormData();
-      data.append("file", selected);
-      conversationReceiptId = (await post("/receipts", data)).receipt_id;
+      conversationReceiptId = await uploadReceipt(selected);
       endTrace("done", "Receipt uploaded");
-      if (expenseFlowDebug) debugger; // Inspect the returned receipt ID.
     }
 
     const turn = await streamUnifiedTurn({
@@ -1156,10 +1013,10 @@ conversationForm.addEventListener("submit", async (event) => {
       setAgentStatus("Error", "error");
     }
   } finally {
-    sendButton.disabled = conversationFile.disabled = messageInput.disabled = false;
-    modeButton.disabled = newClaimButton.disabled = attachButton.disabled = false;
+    setConversationBusy(false);
   }
-});
+}
+conversationForm.addEventListener("submit", sendReply);
 
 function showLoginScreen(errorMessage = "") {
   currentUser = null;
@@ -1292,7 +1149,7 @@ async function handleReplacementUpload(selected) {
   const data = new FormData();
   data.append("file", selected);
   data.append("revision", current.revision);
-  attachButton.disabled = sendButton.disabled = newClaimButton.disabled = modeButton.disabled = true;
+  setConversationBusy(true);
   setAgentStatus("Replacing…", "working");
   beginTrace("Replacing receipt & re-extracting");
   addTraceStep(`Uploading replacement: ${selected.name}`, "receipt.replace");
@@ -1307,7 +1164,7 @@ async function handleReplacementUpload(selected) {
     chatLine("assistant", error.message);
     setAgentStatus("Error", "error");
   } finally {
-    attachButton.disabled = sendButton.disabled = newClaimButton.disabled = modeButton.disabled = false;
+    setConversationBusy(false);
   }
 }
 
